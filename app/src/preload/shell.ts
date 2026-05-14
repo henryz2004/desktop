@@ -9,15 +9,18 @@ import {
 import type { AgentSession, HlEvent, TabInfo, BrowserPoolStats } from '../shared/session-schemas';
 import { createPopupBridge } from './popupBridge';
 
-type SettingsOpenPayload = { focusBrowserCodeProvider?: string };
+type SettingsOpenPayload = { focusBrowserCodeProvider?: string; sectionId?: 'settings-shortcuts' };
 
 function normalizeSettingsOpenPayload(raw: unknown): SettingsOpenPayload | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const rawProvider = (raw as { focusBrowserCodeProvider?: unknown }).focusBrowserCodeProvider;
+  const rawSection = (raw as { sectionId?: unknown }).sectionId;
+  const sectionId = rawSection === 'settings-shortcuts' ? rawSection : undefined;
   const providerId = typeof rawProvider === 'string' ? rawProvider.trim() : '';
-  return providerId.length > 0 && providerId.length <= 80
-    ? { focusBrowserCodeProvider: providerId }
-    : undefined;
+  if (providerId.length > 0 && providerId.length <= 80) {
+    return { focusBrowserCodeProvider: providerId, ...(sectionId ? { sectionId } : {}) };
+  }
+  return sectionId ? { sectionId } : undefined;
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -156,6 +159,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
         canDownloadUpdate: boolean;
         updateFeedUrl: string;
       }> => ipcRenderer.invoke('settings:app:get-info'),
+      getRuntime: (): Promise<{
+        settings: { maxConcurrentAgents: number; focusBrowserOnAttach: boolean };
+        bounds: { maxConcurrentAgents: { min: number; max: number; defaultValue: number; envLocked: boolean } };
+        pool: BrowserPoolStats;
+        hotkeys: { ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string };
+      }> => ipcRenderer.invoke('settings:app:get-runtime'),
+      setRuntime: (patch: { maxConcurrentAgents?: number; focusBrowserOnAttach?: boolean }): Promise<{
+        settings: { maxConcurrentAgents: number; focusBrowserOnAttach: boolean };
+        bounds: { maxConcurrentAgents: { min: number; max: number; defaultValue: number; envLocked: boolean } };
+        pool: BrowserPoolStats;
+        hotkeys: { ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string };
+      }> => ipcRenderer.invoke('settings:app:set-runtime', patch),
       downloadLatest: (): Promise<{
         ok: boolean;
         action: 'started-update-check' | 'unavailable';
@@ -216,7 +231,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     create: (
       promptOrPayload: string | { prompt: string; attachments?: Array<{ name: string; mime: string; bytes: Uint8Array }>; engine?: string },
     ): Promise<string> => ipcRenderer.invoke('sessions:create', promptOrPayload),
-    start: (id: string): Promise<void> => ipcRenderer.invoke('sessions:start', id),
+    start: (id: string): Promise<{ id: string; started: boolean; error?: string }> => ipcRenderer.invoke('sessions:start', id),
     cancel: (id: string): Promise<void> => ipcRenderer.invoke('sessions:cancel', id),
     pause: (id: string): Promise<{ paused?: boolean; error?: string }> => ipcRenderer.invoke('sessions:pause', id),
     halt: (id: string): Promise<void> => ipcRenderer.invoke('sessions:halt', id),
@@ -228,6 +243,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('sessions:download-output', filePath),
     revealOutput: (filePath: string): Promise<{ revealed: boolean }> =>
       ipcRenderer.invoke('sessions:reveal-output', filePath),
+    readSkill: (payload: { domainTopic?: string; absPath?: string }): Promise<
+      | { ok: true; path: string; filename: string; sizeBytes: number; mtimeMs: number; lineCount: number; title: string; description: string; body: string; truncated: boolean }
+      | { ok: false; error: string }
+    > => ipcRenderer.invoke('sessions:read-skill', payload),
     listEditors: (): Promise<Array<{ id: string; name: string }>> =>
       ipcRenderer.invoke('sessions:list-editors'),
     openInEditor: (editorId: string, filePath: string): Promise<{ opened: boolean }> =>
@@ -263,6 +282,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('sessions:resume', { id, prompt, attachments }),
     rerun: (id: string): Promise<{ rerun?: boolean; error?: string }> =>
       ipcRenderer.invoke('sessions:rerun', id),
+    editAndRerun: (id: string, prompt: string): Promise<{ rerun?: boolean; error?: string }> =>
+      ipcRenderer.invoke('sessions:rerun', { id, prompt }),
+    previewStart: (id: string): Promise<{ ok: boolean; reason?: string }> =>
+      ipcRenderer.invoke('sessions:preview-start', { id }),
+    previewStop: (id: string): Promise<void> =>
+      ipcRenderer.invoke('sessions:preview-stop', id),
     list: async (): Promise<AgentSession[]> => {
       const raw = await ipcRenderer.invoke('sessions:list');
       return validateSessionList(raw);
@@ -322,6 +347,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   hotkeys: {
     getGlobalCmdbar: (): Promise<string> => ipcRenderer.invoke('hotkeys:get-global'),
+    getStatus: (): Promise<{ ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string }> =>
+      ipcRenderer.invoke('hotkeys:get-status'),
     setGlobalCmdbar: (accel: string): Promise<{ ok: boolean; accelerator: string }> =>
       ipcRenderer.invoke('hotkeys:set-global', accel),
   },
@@ -393,6 +420,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('sessions:browser-gone', handler);
       return () => ipcRenderer.removeListener('sessions:browser-gone', handler);
     },
+    sessionBrowserAttached: (cb: (id: string) => void): (() => void) => {
+      const handler = (_event: unknown, id: string) => {
+        if (typeof id === 'string') cb(id);
+      };
+      ipcRenderer.on('sessions:browser-attached', handler);
+      return () => ipcRenderer.removeListener('sessions:browser-attached', handler);
+    },
     sessionOutput: (cb: (id: string, event: HlEvent) => void): (() => void) => {
       const handler = (_event: unknown, id: string, raw: unknown) => {
         try {
@@ -410,6 +444,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       };
       ipcRenderer.on('session-output-term', handler);
       return () => ipcRenderer.removeListener('session-output-term', handler);
+    },
+    sessionPreviewFrame: (cb: (id: string, dataB64: string) => void): (() => void) => {
+      const handler = (_event: unknown, id: string, dataB64: string) => {
+        if (typeof id === 'string' && typeof dataB64 === 'string') cb(id, dataB64);
+      };
+      ipcRenderer.on('session-preview-frame', handler);
+      return () => ipcRenderer.removeListener('session-preview-frame', handler);
     },
     openSettings: (cb: (payload?: SettingsOpenPayload) => void): (() => void) => {
       const handler = (_event: unknown, rawPayload?: unknown) => cb(normalizeSettingsOpenPayload(rawPayload));

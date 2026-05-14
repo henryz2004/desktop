@@ -18,8 +18,10 @@
   "private": true,
   "resolutions": {
     "@tootallnate/once": "3.0.1",
+    "@electron/node-gyp": "10.2.0-electron.1",
     "@xmldom/xmldom": "0.8.13",
     "protobufjs": "7.5.5",
+    "libsignal": "6.0.0",
     "tar": "7.5.13",
     "tmp": "0.2.5",
     "vite": "6.4.2"
@@ -123,9 +125,11 @@
     "dotenv": "^17.4.2",
     "electron-squirrel-startup": "^1.0.1",
     "electron-updater": "^6.8.3",
+    "immer": "^11.1.8",
     "keytar": "^7.9.0",
     "node-cache": "^5.1.2",
     "node-pty": "^1.1.0",
+    "prism-react-renderer": "^2.4.1",
     "qrcode": "^1.5.4",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
@@ -133,6 +137,7 @@
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
     "ws": "^8.20.0",
-    "zod": "^4.3.6"
+    "zod": "^4.3.6",
+    "zustand": "^5.0.13"
   }
 }

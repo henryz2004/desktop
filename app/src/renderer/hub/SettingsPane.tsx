@@ -4,6 +4,14 @@ import type { ActionId, KeyBinding } from './keybindings';
 import { fallbackShortcutPlatform, keyboardEventToShortcut } from '../../shared/hotkeys';
 import { useThemeMode } from '../design/useThemeMode';
 import type { ThemeMode } from '../design/themeMode';
+import { useToast } from '@/renderer/components/base/Toast';
+import {
+  PRESETS as SPINNER_VERB_PRESETS,
+  useSpinnerVerbsStore,
+  MIN_CYCLE_MS,
+  MAX_CYCLE_MS,
+  type SpinnerPresetId,
+} from './chat/spinnerVerbs';
 
 /**
  * Generic settings primitives. Add a new option type and every section that
@@ -91,6 +99,107 @@ function AppearanceSection(): React.ReactElement {
   );
 }
 
+function SpinnerVerbsSection(): React.ReactElement {
+  const presetId = useSpinnerVerbsStore((s) => s.presetId);
+  const customVerbs = useSpinnerVerbsStore((s) => s.customVerbs);
+  const cycleMs = useSpinnerVerbsStore((s) => s.cycleMs);
+  const setPreset = useSpinnerVerbsStore((s) => s.setPreset);
+  const setCustomVerbs = useSpinnerVerbsStore((s) => s.setCustomVerbs);
+  const setCycleMs = useSpinnerVerbsStore((s) => s.setCycleMs);
+
+  const [draft, setDraft] = useState(customVerbs.join('\n'));
+  // Keep the local textarea in sync when something else mutates the store
+  // (e.g. preset reset), but don't fight the user mid-edit.
+  const lastSyncedRef = useRef(customVerbs.join('\n'));
+  useEffect(() => {
+    const next = customVerbs.join('\n');
+    if (next !== lastSyncedRef.current && next !== draft) {
+      setDraft(next);
+      lastSyncedRef.current = next;
+    }
+  }, [customVerbs, draft]);
+
+  const presetOptions = [
+    ...(Object.entries(SPINNER_VERB_PRESETS) as Array<[Exclude<SpinnerPresetId, 'custom'>, typeof SPINNER_VERB_PRESETS[keyof typeof SPINNER_VERB_PRESETS]]>),
+  ];
+
+  const activePreview = presetId === 'custom'
+    ? (customVerbs.length > 0 ? customVerbs : ['Working'])
+    : SPINNER_VERB_PRESETS[presetId].verbs;
+
+  const commitDraft = (): void => {
+    const next = draft.split('\n').map((v) => v.trim()).filter(Boolean);
+    setCustomVerbs(next);
+    lastSyncedRef.current = next.join('\n');
+  };
+
+  return (
+    <div className="settings-card">
+      <SettingsRow
+        label="Spinner verb"
+        sublabel="The word shown next to the busy spinner. Cycles through the list while the agent runs."
+      >
+        <select
+          className="settings-pane__select"
+          value={presetId}
+          onChange={(e) => setPreset(e.target.value as SpinnerPresetId)}
+          aria-label="Spinner verb preset"
+        >
+          {presetOptions.map(([id, preset]) => (
+            <option key={id} value={id}>{preset.label}</option>
+          ))}
+          <option value="custom">Custom</option>
+        </select>
+      </SettingsRow>
+
+      <SettingsRow
+        label="Preview"
+        sublabel={presetId === 'custom'
+          ? `${activePreview.length} custom verb${activePreview.length === 1 ? '' : 's'}.`
+          : SPINNER_VERB_PRESETS[presetId].description}
+      >
+        <div className="settings-pane__value" style={{ maxWidth: 320, textAlign: 'right' }}>
+          {activePreview.slice(0, 6).join(' / ')}{activePreview.length > 6 ? ' ...' : ''}
+        </div>
+      </SettingsRow>
+
+      {presetId === 'custom' && (
+        <SettingsRow
+          label="Custom verbs"
+          sublabel={'One verb per line. Blank lines are ignored. Falls back to "Working" if empty.'}
+        >
+          <textarea
+            className="settings-pane__textarea"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitDraft}
+            placeholder={'Brewing\nCooking\nThinking'}
+            rows={6}
+            spellCheck={false}
+            style={{ minWidth: 260, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
+          />
+        </SettingsRow>
+      )}
+
+      <SettingsRow
+        label="Cycle interval"
+        sublabel={`How long each verb stays visible (${(cycleMs / 1000).toFixed(1)}s).`}
+      >
+        <input
+          type="range"
+          min={MIN_CYCLE_MS}
+          max={MAX_CYCLE_MS}
+          step={100}
+          value={cycleMs}
+          onChange={(e) => setCycleMs(Number(e.target.value))}
+          aria-label="Spinner verb cycle interval"
+          style={{ width: 200 }}
+        />
+      </SettingsRow>
+    </div>
+  );
+}
+
 type ElectronPrivacyAPI = {
   get: () => Promise<{ telemetry: boolean; telemetryUpdatedAt: string | null; version: number }>;
   setTelemetry: (optedIn: boolean) => Promise<{ telemetry: boolean; telemetryUpdatedAt: string | null; version: number }>;
@@ -109,6 +218,8 @@ type ElectronAppAPI = {
     canDownloadUpdate: boolean;
     updateFeedUrl: string;
   }>;
+  getRuntime: () => Promise<RuntimeSettingsState>;
+  setRuntime: (patch: Partial<RuntimeSettingsState['settings']>) => Promise<RuntimeSettingsState>;
   downloadLatest: () => Promise<{
     ok: boolean;
     action: 'started-update-check' | 'unavailable';
@@ -120,6 +231,33 @@ type ElectronAppAPI = {
     message: string;
   }>;
   onUpdateStatus: (cb: (event: UpdateStatusEvent) => void) => () => void;
+};
+
+type RuntimeSettingsState = {
+  settings: {
+    maxConcurrentAgents: number;
+    focusBrowserOnAttach: boolean;
+  };
+  bounds: {
+    maxConcurrentAgents: {
+      min: number;
+      max: number;
+      defaultValue: number;
+      envLocked: boolean;
+    };
+  };
+  pool: {
+    active: number;
+    queued: number;
+    maxConcurrent: number;
+  };
+  hotkeys: {
+    ok: boolean;
+    accelerator: string;
+    registeredAccelerator: string | null;
+    error: string | null;
+    updatedAt: string;
+  };
 };
 
 type UpdateStatusEvent = {
@@ -137,9 +275,11 @@ type UpdateStatusEvent = {
 
 function AppSection(): React.ReactElement {
   const [info, setInfo] = useState<Awaited<ReturnType<ElectronAppAPI['getInfo']>> | null>(null);
+  const [runtime, setRuntime] = useState<RuntimeSettingsState | null>(null);
   const [updateStatusEvent, setUpdateStatusEvent] = useState<UpdateStatusEvent>({ status: 'idle' });
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [savingRuntime, setSavingRuntime] = useState(false);
   const api = window.electronAPI?.settings?.app;
   const onLatest = info?.isLatestVersion === true;
   const canDownloadUpdate = info?.canDownloadUpdate === true;
@@ -186,11 +326,13 @@ function AppSection(): React.ReactElement {
     Promise.all([
       api?.getInfo() ?? Promise.resolve(null),
       api?.getUpdateStatus() ?? Promise.resolve<UpdateStatusEvent>({ status: 'idle' }),
+      api?.getRuntime?.() ?? Promise.resolve(null),
     ])
-      .then(([nextInfo, nextStatus]) => {
+      .then(([nextInfo, nextStatus, nextRuntime]) => {
         if (cancelled) return;
         setInfo(nextInfo);
         setUpdateStatusEvent(nextStatus);
+        setRuntime(nextRuntime);
       })
       .catch(() => {
         if (cancelled) return;
@@ -198,7 +340,7 @@ function AppSection(): React.ReactElement {
         setUpdateStatusEvent({ status: 'error', message: 'Could not read update status.' });
       });
 
-    const unsubscribe = api?.onUpdateStatus((nextStatus) => {
+    const unsubscribe = api?.onUpdateStatus?.((nextStatus) => {
       setUpdateStatusEvent(nextStatus);
       if (nextStatus.status !== 'ready') setInstalling(false);
     });
@@ -208,6 +350,19 @@ function AppSection(): React.ReactElement {
       unsubscribe?.();
     };
   }, [api]);
+
+  const saveRuntime = useCallback(async (patch: Partial<RuntimeSettingsState['settings']>) => {
+    if (!api?.setRuntime || savingRuntime) return;
+    setSavingRuntime(true);
+    try {
+      const next = await api.setRuntime(patch);
+      setRuntime(next);
+    } catch {
+      // Keep the current visible value; the next settings open will refresh it.
+    } finally {
+      setSavingRuntime(false);
+    }
+  }, [api, savingRuntime]);
 
   const handleDownloadLatest = useCallback(async () => {
     if (!api || checking || installing || onLatest || updateBusy || updateReady || !canDownloadUpdate) return;
@@ -279,6 +434,67 @@ function AppSection(): React.ReactElement {
           {buttonLabel}
         </button>
       </div>
+      <div className="settings-pane__row">
+        <div>
+          <div className="settings-pane__label">Agent capacity</div>
+          <div className="settings-pane__sublabel">
+            {runtime
+              ? `${runtime.pool.active}/${runtime.settings.maxConcurrentAgents} active agents. Raise this if your machine can handle more parallel browsers.`
+              : 'Loading agent capacity...'}
+          </div>
+        </div>
+        <input
+          className="settings-pane__number"
+          type="number"
+          min={runtime?.bounds.maxConcurrentAgents.min ?? 1}
+          max={runtime?.bounds.maxConcurrentAgents.max ?? 50}
+          value={runtime?.settings.maxConcurrentAgents ?? ''}
+          disabled={!runtime || savingRuntime || runtime.bounds.maxConcurrentAgents.envLocked}
+          aria-label="Maximum concurrent agents"
+          onChange={(e) => {
+            const value = Number(e.target.value);
+            setRuntime((current) => current ? {
+              ...current,
+              settings: { ...current.settings, maxConcurrentAgents: value },
+            } : current);
+          }}
+          onBlur={(e) => {
+            const value = Number(e.target.value);
+            if (Number.isFinite(value)) void saveRuntime({ maxConcurrentAgents: value });
+          }}
+        />
+      </div>
+      <div className="settings-pane__row">
+        <div>
+          <div className="settings-pane__label">Focus browser preview on attach</div>
+          <div className="settings-pane__sublabel">Leave off so app shortcuts keep working when a preview appears.</div>
+        </div>
+        <button
+          className="settings-pane__toggle"
+          role="switch"
+          aria-checked={runtime?.settings.focusBrowserOnAttach === true}
+          data-on={runtime?.settings.focusBrowserOnAttach === true}
+          disabled={!runtime || savingRuntime}
+          onClick={() => {
+            const next = !(runtime?.settings.focusBrowserOnAttach === true);
+            setRuntime((current) => current ? {
+              ...current,
+              settings: { ...current.settings, focusBrowserOnAttach: next },
+            } : current);
+            void saveRuntime({ focusBrowserOnAttach: next });
+          }}
+        >
+          <span className="settings-pane__toggle-thumb" />
+        </button>
+      </div>
+      {runtime?.bounds.maxConcurrentAgents.envLocked && (
+        <div className="settings-pane__row">
+          <div>
+            <div className="settings-pane__label">Capacity override</div>
+            <div className="settings-pane__sublabel">BU_MAX_CONCURRENT_AGENTS or AGB_MAX_CONCURRENT_AGENTS is set, so the UI value is read-only.</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -362,6 +578,7 @@ function PrivacySection(): React.ReactElement {
   const [telemetry, setTelemetry] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const api = (window as unknown as { electronAPI: { settings: { privacy: ElectronPrivacyAPI } } }).electronAPI.settings.privacy;
+  const toast = useToast();
 
   useEffect(() => {
     let cancelled = false;
@@ -379,12 +596,21 @@ function PrivacySection(): React.ReactElement {
     try {
       const res = await api.setTelemetry(next);
       setTelemetry(res.telemetry);
+      toast.show({
+        variant: 'success',
+        title: res.telemetry ? 'Telemetry enabled' : 'Telemetry disabled',
+      });
     } catch {
       setTelemetry(!next); // revert
+      toast.show({
+        variant: 'error',
+        title: 'Could not save setting',
+        message: 'Telemetry change could not be saved. Please try again.',
+      });
     } finally {
       setSaving(false);
     }
-  }, [telemetry, saving, api]);
+  }, [telemetry, saving, api, toast]);
 
   return (
     <div className="settings-card">
@@ -579,6 +805,39 @@ function KeybindRow({ kb, isOverridden, onUpdate, onReset, platform, formatShort
   );
 }
 
+function ShortcutHealthRow(): React.ReactElement | null {
+  const [status, setStatus] = useState<RuntimeSettingsState['hotkeys'] | null>(null);
+  const api = window.electronAPI?.hotkeys;
+
+  useEffect(() => {
+    let cancelled = false;
+    api?.getStatus?.()
+      .then((next) => { if (!cancelled) setStatus(next); })
+      .catch(() => { if (!cancelled) setStatus(null); });
+    return () => { cancelled = true; };
+  }, [api]);
+
+  if (!status) return null;
+
+  return (
+    <div className={`settings-card settings-card--shortcut-health${status.ok ? '' : ' settings-card--warning'}`}>
+      <div className="settings-pane__row">
+        <div>
+          <div className="settings-pane__label">Global command shortcut</div>
+          <div className="settings-pane__sublabel">
+            {status.ok
+              ? `Registered as ${status.registeredAccelerator ?? status.accelerator}.`
+              : (status.error ?? 'The global command shortcut could not be registered.')}
+          </div>
+        </div>
+        <span className={`settings-pane__status-pill${status.ok ? ' settings-pane__status-pill--ok' : ' settings-pane__status-pill--warn'}`}>
+          {status.ok ? 'Registered' : 'Needs attention'}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsPane({ intent, keybindings, overrides, onUpdateBinding, onResetBinding, onResetAll, formatShortcut }: SettingsPaneProps): React.ReactElement {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>('settings-application');
@@ -663,6 +922,7 @@ export function SettingsPane({ intent, keybindings, overrides, onUpdateBinding, 
               <h2 className="settings-section-header__title">Appearance</h2>
             </div>
             <AppearanceSection />
+            <SpinnerVerbsSection />
           </section>
 
           <ConnectionsPane
@@ -680,6 +940,7 @@ export function SettingsPane({ intent, keybindings, overrides, onUpdateBinding, 
                 <button className="settings-pane__reset-all" onClick={onResetAll}>Reset all</button>
               )}
             </div>
+            <ShortcutHealthRow />
             <div className="settings-card settings-card--shortcuts">
               {keybindings.map((kb) => (
                 <KeybindRow

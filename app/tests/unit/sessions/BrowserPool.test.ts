@@ -1,9 +1,32 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
 import { BrowserPool } from '../../../src/main/sessions/BrowserPool';
 import { contentViewStub } from '../../fixtures/electron-mock';
 
-function mockWindow(): any {
-  return { contentView: { ...contentViewStub } };
+type MockWindow = {
+  contentView: {
+    children: unknown[];
+    addChildView: (view: unknown) => void;
+    removeChildView: (view: unknown) => void;
+  };
+};
+
+function mockWindow(): BrowserWindow & MockWindow {
+  const children: unknown[] = [];
+  return {
+    getContentBounds: vi.fn(() => ({ x: 0, y: 0, width: 1200, height: 900 })),
+    contentView: {
+      ...contentViewStub,
+      children,
+      addChildView: vi.fn((view: unknown) => {
+        if (!children.includes(view)) children.push(view);
+      }),
+      removeChildView: vi.fn((view: unknown) => {
+        const index = children.indexOf(view);
+        if (index >= 0) children.splice(index, 1);
+      }),
+    },
+  } as unknown as BrowserWindow & MockWindow;
 }
 
 function instrumentLifecycle(view: NonNullable<ReturnType<BrowserPool['create']>>) {
@@ -118,6 +141,38 @@ describe('BrowserPool — creation', () => {
     expect(onInterruptShortcut).not.toHaveBeenCalled();
     expect(preventDefault).not.toHaveBeenCalled();
   });
+
+  it('routes app-owned shortcuts from focused browser views', () => {
+    const view = pool.create('s1');
+    const onAppShortcut = vi.fn(() => true);
+    const preventDefault = vi.fn();
+    pool.setOnAppShortcut(onAppShortcut);
+
+    (view!.webContents as unknown as { emit: (event: string, ...args: unknown[]) => boolean }).emit(
+      'before-input-event',
+      { preventDefault },
+      { type: 'keyDown', key: ',', control: false, meta: true, alt: false },
+    );
+
+    expect(onAppShortcut).toHaveBeenCalledWith('s1', 'open-settings');
+    expect(preventDefault).toHaveBeenCalled();
+  });
+
+  it('lets browser-owned shortcuts pass through to the page', () => {
+    const view = pool.create('s1');
+    const onAppShortcut = vi.fn(() => true);
+    const preventDefault = vi.fn();
+    pool.setOnAppShortcut(onAppShortcut);
+
+    (view!.webContents as unknown as { emit: (event: string, ...args: unknown[]) => boolean }).emit(
+      'before-input-event',
+      { preventDefault },
+      { type: 'keyDown', key: 'l', control: false, meta: true, alt: false },
+    );
+
+    expect(onAppShortcut).not.toHaveBeenCalled();
+    expect(preventDefault).not.toHaveBeenCalled();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -144,6 +199,18 @@ describe('BrowserPool — concurrency', () => {
     expect(pool.canCreate()).toBe(true);
     pool.create('s2');
     expect(pool.canCreate()).toBe(false);
+  });
+
+  it('allows the max concurrent limit to be raised at runtime', () => {
+    pool.create('s1');
+    pool.create('s2');
+    expect(pool.canCreate()).toBe(false);
+
+    pool.setMaxConcurrent(3);
+
+    expect(pool.getMaxConcurrent()).toBe(3);
+    expect(pool.canCreate()).toBe(true);
+    expect(pool.create('s3')).not.toBeNull();
   });
 
   it('frees capacity when a session is destroyed', () => {
@@ -174,7 +241,7 @@ describe('BrowserPool — concurrency', () => {
 
 describe('BrowserPool — attach/detach', () => {
   let pool: BrowserPool;
-  let win: any;
+  let win: BrowserWindow & MockWindow;
 
   beforeEach(() => {
     pool = new BrowserPool(5);
@@ -219,21 +286,16 @@ describe('BrowserPool — attach/detach', () => {
     expect(ok).toBe(true);
   });
 
-  it('re-centers an attached view using the current zoom factor after manual zoom changes', () => {
-    pool.create('s1');
-    pool.attachToWindow('s1', win, { x: 0, y: 0, width: 2000, height: 900 });
-
-    const view = pool.getView('s1');
+  it('keeps an attached view edge-to-edge and resets page zoom', () => {
+    const view = pool.create('s1');
     expect(view).not.toBeNull();
-
-    (view!.webContents as { getZoomFactor?: () => number }).getZoomFactor = () => 0.5;
+    const setZoomFactor = vi.fn<(factor: number) => void>();
+    (view!.webContents as unknown as { setZoomFactor: (factor: number) => void }).setZoomFactor = setZoomFactor;
 
     const ok = pool.attachToWindow('s1', win, { x: 0, y: 0, width: 2000, height: 900 });
     expect(ok).toBe(true);
-    // emulatedWidth is clamped to MAX_EMULATED_VIEWPORT_WIDTH (1920); at
-    // zoom 0.5 the rendered width is 960, leaving (2000-960)/2 = 520px
-    // letterbox on each side.
-    expect(view!.getBounds()).toEqual({ x: 520, y: 0, width: 960, height: 900 });
+    expect(view!.getBounds()).toEqual({ x: 0, y: 0, width: 2000, height: 900 });
+    expect(setZoomFactor).toHaveBeenLastCalledWith(1);
   });
 
   it('destroy detaches if currently attached', () => {
@@ -241,6 +303,57 @@ describe('BrowserPool — attach/detach', () => {
     pool.attachToWindow('s1', win, { x: 0, y: 0, width: 800, height: 600 });
     pool.destroy('s1', win);
     expect(pool.activeCount).toBe(0);
+  });
+
+  it('parks temporarily hidden views at the window edge without collapsing their viewport', () => {
+    const view = pool.create('s1');
+    expect(view).not.toBeNull();
+
+    pool.attachToWindow('s1', win, { x: 100, y: 50, width: 800, height: 600 });
+    expect(win.contentView.children).toContain(view);
+
+    pool.temporarilyDetachAll(win);
+    expect(win.contentView.children).toContain(view);
+    expect(view!.getBounds()).toEqual({ x: 1199, y: 899, width: 800, height: 600 });
+
+    pool.reattachAll(win);
+    expect(win.contentView.children.filter((child: unknown) => child === view)).toHaveLength(1);
+    expect(view!.getBounds()).toEqual({ x: 100, y: 50, width: 800, height: 600 });
+  });
+
+  it('recovers when attached bookkeeping is stale but the view is no longer parented', () => {
+    const view = pool.create('s1');
+    expect(view).not.toBeNull();
+
+    pool.attachToWindow('s1', win, { x: 100, y: 50, width: 800, height: 600 });
+    expect(pool.isAttached('s1')).toBe(true);
+    win.contentView.removeChildView(view);
+    expect(win.contentView.children).not.toContain(view);
+
+    const ok = pool.attachToWindow('s1', win, { x: 120, y: 70, width: 820, height: 620 });
+
+    expect(ok).toBe(true);
+    expect(pool.isAttached('s1')).toBe(true);
+    expect(win.contentView.children.filter((child: unknown) => child === view)).toHaveLength(1);
+    expect(view!.getBounds()).toEqual({ x: 120, y: 70, width: 820, height: 620 });
+  });
+
+  it('recovers a preview after views are hidden and a stale child is missing without a resize event', () => {
+    const view = pool.create('s1');
+    expect(view).not.toBeNull();
+
+    pool.attachToWindow('s1', win, { x: 100, y: 50, width: 800, height: 600 });
+    pool.temporarilyDetachAll(win);
+    win.contentView.removeChildView(view);
+    expect(pool.isAttached('s1')).toBe(true);
+    expect(win.contentView.children).not.toContain(view);
+
+    const ok = pool.attachToWindow('s1', win, { x: 100, y: 50, width: 800, height: 600 });
+
+    expect(ok).toBe(true);
+    expect(pool.isAttached('s1')).toBe(true);
+    expect(win.contentView.children.filter((child: unknown) => child === view)).toHaveLength(1);
+    expect(view!.getBounds()).toEqual({ x: 100, y: 50, width: 800, height: 600 });
   });
 });
 
@@ -271,29 +384,23 @@ describe('BrowserPool — getTabs', () => {
 
 describe('BrowserPool — fitted resize', () => {
   let pool: BrowserPool;
-  let win: any;
 
   beforeEach(() => {
     pool = new BrowserPool(5);
-    win = mockWindow();
   });
 
   afterEach(() => { pool.destroyAll(); });
 
-  it('uses the current zoom factor when fitting bounds after a zoom change', () => {
-    pool.create('s1');
-    pool.attachToWindow('s1', win, { x: 0, y: 0, width: 2000, height: 900 });
-
-    const view = pool.getView('s1');
+  it('keeps fitted resize edge-to-edge and resets page zoom', () => {
+    const view = pool.create('s1');
     expect(view).not.toBeNull();
-
-    (view!.webContents as { getZoomFactor?: () => number }).getZoomFactor = () => 0.5;
+    const setZoomFactor = vi.fn<(factor: number) => void>();
+    (view!.webContents as unknown as { setZoomFactor: (factor: number) => void }).setZoomFactor = setZoomFactor;
 
     const fitted = pool.setViewBoundsFitted('s1', { x: 0, y: 0, width: 2000, height: 900 });
-    // emulatedWidth clamped to MAX (1920); at zoom 0.5 → renderedWidth 960,
-    // x letterbox = (2000-960)/2 = 520.
-    expect(fitted).toEqual({ x: 520, y: 0, width: 960, height: 900 });
-    expect(view!.getBounds()).toEqual({ x: 520, y: 0, width: 960, height: 900 });
+    expect(fitted).toEqual({ x: 0, y: 0, width: 2000, height: 900 });
+    expect(view!.getBounds()).toEqual({ x: 0, y: 0, width: 2000, height: 900 });
+    expect(setZoomFactor).toHaveBeenLastCalledWith(1);
   });
 });
 

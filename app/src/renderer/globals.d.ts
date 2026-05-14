@@ -36,7 +36,7 @@ interface ElectronSessionAPI {
   create: (
     promptOrPayload: string | { prompt: string; attachments?: Array<{ name: string; mime: string; bytes: Uint8Array }>; engine?: string },
   ) => Promise<string>;
-  start: (id: string) => Promise<void>;
+  start: (id: string) => Promise<{ id: string; started: boolean; error?: string }>;
   cancel: (id: string) => Promise<void>;
   pause: (id: string) => Promise<{ paused?: boolean; error?: string }>;
   halt: (id: string) => Promise<void>;
@@ -45,6 +45,10 @@ interface ElectronSessionAPI {
   delete: (id: string) => Promise<void>;
   downloadOutput: (filePath: string) => Promise<{ opened: boolean }>;
   revealOutput: (filePath: string) => Promise<{ revealed: boolean }>;
+  readSkill: (payload: { domainTopic?: string; absPath?: string }) => Promise<
+    | { ok: true; path: string; filename: string; sizeBytes: number; mtimeMs: number; lineCount: number; title: string; description: string; body: string; truncated: boolean }
+    | { ok: false; error: string }
+  >;
   listEditors: () => Promise<Array<{ id: string; name: string }>>;
   openInEditor: (editorId: string, filePath: string) => Promise<{ opened: boolean }>;
   listEngines: () => Promise<Array<{ id: string; displayName: string; binaryName: string }>>;
@@ -73,6 +77,9 @@ interface ElectronSessionAPI {
     attachments?: Array<{ name: string; mime: string; bytes: Uint8Array }>,
   ) => Promise<{ resumed?: boolean; queued?: boolean; error?: string }>;
   rerun: (id: string) => Promise<{ rerun?: boolean; error?: string }>;
+  editAndRerun: (id: string, prompt: string) => Promise<{ rerun?: boolean; error?: string }>;
+  previewStart: (id: string) => Promise<{ ok: boolean; reason?: string }>;
+  previewStop: (id: string) => Promise<void>;
   list: () => Promise<import('./hub/types').AgentSession[]>;
   listAll: () => Promise<import('./hub/types').AgentSession[]>;
   get: (id: string) => Promise<import('./hub/types').AgentSession | null>;
@@ -171,9 +178,11 @@ interface ElectronChromeImportAPI {
 interface ElectronOnAPI {
   sessionUpdated: (cb: (session: import('./hub/types').AgentSession) => void) => () => void;
   sessionBrowserGone: (cb: (id: string) => void) => () => void;
+  sessionBrowserAttached: (cb: (id: string) => void) => () => void;
   sessionOutput: (cb: (id: string, event: import('./hub/types').HlEvent) => void) => () => void;
   sessionOutputTerm: (cb: (id: string, bytes: string) => void) => () => void;
-  openSettings?: (cb: (payload?: { focusBrowserCodeProvider?: string }) => void) => () => void;
+  sessionPreviewFrame: (cb: (id: string, dataB64: string) => void) => () => void;
+  openSettings?: (cb: (payload?: { focusBrowserCodeProvider?: string; sectionId?: 'settings-shortcuts' }) => void) => () => void;
   zoomChanged?: (cb: (factor: number) => void) => () => void;
   whatsappQr?: (cb: (dataUrl: string) => void) => () => void;
   channelStatus?: (cb: (channelId: string, status: string, detail?: string) => void) => () => void;
@@ -184,6 +193,7 @@ interface ElectronOnAPI {
 
 interface ElectronHotkeysAPI {
   getGlobalCmdbar: () => Promise<string>;
+  getStatus: () => Promise<{ ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string }>;
   setGlobalCmdbar: (accel: string) => Promise<{ ok: boolean; accelerator: string }>;
 }
 
@@ -310,6 +320,18 @@ interface ElectronSettingsAppAPI {
     updateSupported: boolean;
     canDownloadUpdate: boolean;
     updateFeedUrl: string;
+  }>;
+  getRuntime: () => Promise<{
+    settings: { maxConcurrentAgents: number; focusBrowserOnAttach: boolean };
+    bounds: { maxConcurrentAgents: { min: number; max: number; defaultValue: number; envLocked: boolean } };
+    pool: BrowserPoolStats;
+    hotkeys: { ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string };
+  }>;
+  setRuntime: (patch: { maxConcurrentAgents?: number; focusBrowserOnAttach?: boolean }) => Promise<{
+    settings: { maxConcurrentAgents: number; focusBrowserOnAttach: boolean };
+    bounds: { maxConcurrentAgents: { min: number; max: number; defaultValue: number; envLocked: boolean } };
+    pool: BrowserPoolStats;
+    hotkeys: { ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string };
   }>;
   downloadLatest: () => Promise<{
     ok: boolean;

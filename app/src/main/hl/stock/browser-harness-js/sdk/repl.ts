@@ -27,8 +27,9 @@ const session = new Session();
 
 async function connectToAssignedTarget(): Promise<{ targetId: string; port: number; sessionId: string | null }> {
   const targetId = process.env.BU_TARGET_ID;
-  const port = Number(process.env.BU_CDP_PORT ?? 9222);
   if (!targetId) throw new Error('BU_TARGET_ID is required');
+  if (!process.env.BU_CDP_PORT) throw new Error('BU_CDP_PORT is required');
+  const port = Number(process.env.BU_CDP_PORT);
   if (!Number.isFinite(port)) throw new Error(`invalid BU_CDP_PORT: ${process.env.BU_CDP_PORT}`);
 
   if (!session.isConnected()) {

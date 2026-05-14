@@ -3,7 +3,7 @@ import type { SessionManager } from '../sessions/SessionManager';
 import type { WhatsAppAdapter } from './WhatsAppAdapter';
 import type { InboundMessage } from './types';
 
-export type StartSessionFn = (id: string) => Promise<void>;
+export type StartSessionFn = (id: string) => Promise<unknown>;
 
 export class ChannelRouter {
   private sentMessageToSession = new Map<string, string>();
