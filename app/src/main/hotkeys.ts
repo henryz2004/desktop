@@ -18,6 +18,29 @@ interface HotkeyStore {
 let currentAccelerator: string = defaultGlobalCmdbarAccelerator(process.platform);
 let currentCallback: (() => void) | null = null;
 let registeredAccelerator: string | null = null;
+let lastRegistrationStatus: {
+  ok: boolean;
+  accelerator: string;
+  registeredAccelerator: string | null;
+  error: string | null;
+  updatedAt: string;
+} = {
+  ok: false,
+  accelerator: currentAccelerator,
+  registeredAccelerator: null,
+  error: 'Global shortcut has not been registered yet.',
+  updatedAt: new Date(0).toISOString(),
+};
+
+function setRegistrationStatus(ok: boolean, error: string | null): void {
+  lastRegistrationStatus = {
+    ok,
+    accelerator: currentAccelerator,
+    registeredAccelerator: activeRegisteredAccelerator(),
+    error,
+    updatedAt: new Date().toISOString(),
+  };
+}
 
 function storePath(): string {
   return path.join(app.getPath('userData'), STORE_FILE);
@@ -96,6 +119,7 @@ export function registerHotkeys(callback: () => void): boolean {
 
   if (activeRegisteredAccelerator() === currentAccelerator) {
     saveStore({ globalCmdbar: currentAccelerator });
+    setRegistrationStatus(true, null);
     return true;
   }
 
@@ -115,13 +139,16 @@ export function registerHotkeys(callback: () => void): boolean {
         from: failedAccelerator,
         to: fallbackAccelerator,
       });
+      setRegistrationStatus(true, null);
       return true;
     }
+    setRegistrationStatus(false, `Could not register ${failedAccelerator}. Another app may already own it.`);
     return false;
   }
 
   registeredAccelerator = currentAccelerator;
   saveStore({ globalCmdbar: currentAccelerator });
+  setRegistrationStatus(true, null);
   return true;
 }
 
@@ -152,6 +179,7 @@ export function setGlobalCmdbarAccelerator(accel: string): { ok: boolean; accele
     currentAccelerator = normalizedAccel;
     registeredAccelerator = normalizedAccel;
     saveStore({ globalCmdbar: normalizedAccel });
+    setRegistrationStatus(true, null);
     return { ok: true, accelerator: currentAccelerator };
   }
 
@@ -160,6 +188,7 @@ export function setGlobalCmdbarAccelerator(accel: string): { ok: boolean; accele
   registeredAccelerator = null;
 
   if (previousRegisteredAccelerator && tryRestore(previousRegisteredAccelerator)) {
+    setRegistrationStatus(false, `Could not register ${normalizedAccel}; restored ${previousRegisteredAccelerator}.`);
     return { ok: false, accelerator: currentAccelerator };
   }
   if (previousRegisteredAccelerator) {
@@ -172,10 +201,25 @@ export function setGlobalCmdbarAccelerator(accel: string): { ok: boolean; accele
       failed: normalizedAccel,
       fallback: fallbackAccelerator,
     });
+    setRegistrationStatus(false, `Could not register ${normalizedAccel}; restored ${fallbackAccelerator}.`);
     return { ok: false, accelerator: currentAccelerator };
   }
 
+  setRegistrationStatus(false, `Could not register ${normalizedAccel}. Another app may already own it.`);
   return { ok: false, accelerator: currentAccelerator };
+}
+
+export function getHotkeyRegistrationStatus(): {
+  ok: boolean;
+  accelerator: string;
+  registeredAccelerator: string | null;
+  error: string | null;
+  updatedAt: string;
+} {
+  return {
+    ...lastRegistrationStatus,
+    registeredAccelerator: activeRegisteredAccelerator(),
+  };
 }
 
 export function unregisterHotkeys(): void {

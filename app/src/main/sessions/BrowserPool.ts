@@ -1,4 +1,4 @@
-import { WebContentsView, nativeTheme, type BrowserWindow, type WebContents } from 'electron';
+import { WebContentsView, nativeTheme, type BrowserWindow, type Input, type WebContents } from 'electron';
 import { browserLogger } from '../logger';
 import { getWindowBackgroundColor } from '../themeMode';
 import type { TabInfo } from './types';
@@ -21,6 +21,7 @@ const PREVIEW_PARK_VISIBLE_PX = 1;
 const EMULATED_VIEWPORT_HEIGHT = 900;
 
 type ViewBounds = { x: number; y: number; width: number; height: number };
+export type BrowserViewShortcutAction = 'interrupt' | 'open-settings';
 
 interface PoolEntry {
   sessionId: string;
@@ -50,6 +51,7 @@ export class BrowserPool {
   private onCreate?: (sessionId: string) => void;
   private onNavigate?: (sessionId: string, url: string) => void;
   private onInterruptShortcut?: (sessionId: string) => boolean | void;
+  private onAppShortcut?: (sessionId: string, action: BrowserViewShortcutAction) => boolean | void;
   private idleFreezeDelayMs: number;
 
   constructor(maxConcurrent = DEFAULT_MAX_CONCURRENT, opts: { idleFreezeDelayMs?: number } = {}) {
@@ -98,6 +100,10 @@ export class BrowserPool {
     this.onInterruptShortcut = listener;
   }
 
+  setOnAppShortcut(listener: (sessionId: string, action: BrowserViewShortcutAction) => boolean | void): void {
+    this.onAppShortcut = listener;
+  }
+
   private notifyGone(sessionId: string): void {
     try { this.onGone?.(sessionId); } catch (err) {
       browserLogger.warn('BrowserPool.notifyGone.listenerError', { sessionId, error: (err as Error).message });
@@ -117,6 +123,23 @@ export class BrowserPool {
     }
   }
 
+  private notifyAppShortcut(sessionId: string, action: BrowserViewShortcutAction): boolean {
+    try { return this.onAppShortcut?.(sessionId, action) === true; } catch (err) {
+      browserLogger.warn('BrowserPool.notifyAppShortcut.listenerError', { sessionId, action, error: (err as Error).message });
+      return false;
+    }
+  }
+
+  private appShortcutActionForInput(input: Input): BrowserViewShortcutAction | null {
+    if (input.type !== 'keyDown') return null;
+    const key = input.key.toLowerCase();
+    // App-owned shortcuts stay available when Chromium has focus. Everything
+    // else is deliberately browser-owned so normal page typing/navigation works.
+    if (key === 'c' && input.control && !input.meta && !input.alt) return 'interrupt';
+    if (key === ',' && (input.meta || input.control) && !input.alt) return 'open-settings';
+    return null;
+  }
+
   get activeCount(): number {
     return this.entries.size;
   }
@@ -127,6 +150,23 @@ export class BrowserPool {
 
   canCreate(): boolean {
     return this.entries.size < this.maxConcurrent;
+  }
+
+  getMaxConcurrent(): number {
+    return this.maxConcurrent;
+  }
+
+  setMaxConcurrent(maxConcurrent: number): void {
+    const next = Math.max(1, Math.round(maxConcurrent));
+    if (!Number.isFinite(next) || next === this.maxConcurrent) return;
+    const previous = this.maxConcurrent;
+    this.maxConcurrent = next;
+    browserLogger.info('BrowserPool.maxConcurrent.updated', {
+      previous,
+      next,
+      activeCount: this.entries.size,
+      queuedCount: this.queue.length,
+    });
   }
 
   create(sessionId: string, sessionStartedAt?: number): WebContentsView | null {
@@ -220,14 +260,14 @@ export class BrowserPool {
     };
     view.webContents.on('dom-ready', hideWebdriver);
     view.webContents.on('before-input-event', (event, input) => {
-      if (
-        input.type === 'keyDown' &&
-        input.key.toLowerCase() === 'c' &&
-        input.control &&
-        !input.meta &&
-        !input.alt
-      ) {
-        const handled = this.notifyInterruptShortcut(sessionId);
+      const action = this.appShortcutActionForInput(input);
+      if (action) {
+        if (action === 'interrupt') {
+          const handled = this.notifyInterruptShortcut(sessionId);
+          if (handled) event.preventDefault();
+          return;
+        }
+        const handled = this.notifyAppShortcut(sessionId, action);
         if (handled) event.preventDefault();
       }
     });
@@ -604,10 +644,16 @@ export class BrowserPool {
     entry.lastVisibleBounds = { ...bounds };
   }
 
-  private ensureChildView(window: BrowserWindow, view: WebContentsView): void {
-    if (!window.contentView.children.includes(view)) {
+  private isViewParented(window: BrowserWindow, view: WebContentsView): boolean {
+    return window.contentView.children.includes(view);
+  }
+
+  private ensureChildView(window: BrowserWindow, view: WebContentsView): boolean {
+    if (!this.isViewParented(window, view)) {
       window.contentView.addChildView(view);
+      return true;
     }
+    return false;
   }
 
   private getPreviewParkBounds(window: BrowserWindow, width: number, height: number): ViewBounds {
@@ -666,8 +712,24 @@ export class BrowserPool {
     const fitted = this.fitBoundsToView(bounds);
 
     if (entry.attached) {
-      browserLogger.debug('BrowserPool.attach.alreadyAttached', { sessionId });
-      this.ensureChildView(window, entry.view);
+      const parented = this.isViewParented(window, entry.view);
+      if (!parented) {
+        browserLogger.warn('BrowserPool.attach.staleAttachedState', {
+          sessionId,
+          attached: entry.attached,
+          parented,
+          childCount: window.contentView.children.length,
+        });
+      } else {
+        browserLogger.debug('BrowserPool.attach.alreadyAttached', { sessionId });
+      }
+      const recovered = this.ensureChildView(window, entry.view);
+      if (recovered) {
+        browserLogger.info('BrowserPool.attach.reparentedRecovered', {
+          sessionId,
+          childCount: window.contentView.children.length,
+        });
+      }
       entry.view.setBounds({ x: fitted.x, y: fitted.y, width: fitted.width, height: fitted.height });
       try { entry.view.webContents.setZoomFactor(fitted.zoom); } catch { /* ignore */ }
       entry.parked = false;
@@ -745,7 +807,13 @@ export class BrowserPool {
     let parked = 0;
     for (const entry of this.entries.values()) {
       if (entry.attached) {
-        this.ensureChildView(window, entry.view);
+        const recovered = this.ensureChildView(window, entry.view);
+        if (recovered) {
+          browserLogger.warn('BrowserPool.temporarilyDetachAll.staleAttachedState', {
+            sessionId: entry.sessionId,
+            childCount: window.contentView.children.length,
+          });
+        }
         const current = entry.view.getBounds();
         this.rememberVisibleBounds(entry, current);
         const stableBounds = entry.lastVisibleBounds ?? current;
@@ -829,7 +897,13 @@ export class BrowserPool {
     let reattached = 0;
     for (const entry of this.entries.values()) {
       if (entry.attached) {
-        this.ensureChildView(window, entry.view);
+        const recovered = this.ensureChildView(window, entry.view);
+        if (recovered) {
+          browserLogger.info('BrowserPool.reattachAll.reparentedRecovered', {
+            sessionId: entry.sessionId,
+            childCount: window.contentView.children.length,
+          });
+        }
         if (entry.parked && entry.lastVisibleBounds) {
           entry.view.setBounds(entry.lastVisibleBounds);
         }

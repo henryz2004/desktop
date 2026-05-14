@@ -218,6 +218,8 @@ type ElectronAppAPI = {
     canDownloadUpdate: boolean;
     updateFeedUrl: string;
   }>;
+  getRuntime: () => Promise<RuntimeSettingsState>;
+  setRuntime: (patch: Partial<RuntimeSettingsState['settings']>) => Promise<RuntimeSettingsState>;
   downloadLatest: () => Promise<{
     ok: boolean;
     action: 'started-update-check' | 'unavailable';
@@ -229,6 +231,33 @@ type ElectronAppAPI = {
     message: string;
   }>;
   onUpdateStatus: (cb: (event: UpdateStatusEvent) => void) => () => void;
+};
+
+type RuntimeSettingsState = {
+  settings: {
+    maxConcurrentAgents: number;
+    focusBrowserOnAttach: boolean;
+  };
+  bounds: {
+    maxConcurrentAgents: {
+      min: number;
+      max: number;
+      defaultValue: number;
+      envLocked: boolean;
+    };
+  };
+  pool: {
+    active: number;
+    queued: number;
+    maxConcurrent: number;
+  };
+  hotkeys: {
+    ok: boolean;
+    accelerator: string;
+    registeredAccelerator: string | null;
+    error: string | null;
+    updatedAt: string;
+  };
 };
 
 type UpdateStatusEvent = {
@@ -246,9 +275,11 @@ type UpdateStatusEvent = {
 
 function AppSection(): React.ReactElement {
   const [info, setInfo] = useState<Awaited<ReturnType<ElectronAppAPI['getInfo']>> | null>(null);
+  const [runtime, setRuntime] = useState<RuntimeSettingsState | null>(null);
   const [updateStatusEvent, setUpdateStatusEvent] = useState<UpdateStatusEvent>({ status: 'idle' });
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [savingRuntime, setSavingRuntime] = useState(false);
   const api = window.electronAPI?.settings?.app;
   const onLatest = info?.isLatestVersion === true;
   const canDownloadUpdate = info?.canDownloadUpdate === true;
@@ -295,11 +326,13 @@ function AppSection(): React.ReactElement {
     Promise.all([
       api?.getInfo() ?? Promise.resolve(null),
       api?.getUpdateStatus() ?? Promise.resolve<UpdateStatusEvent>({ status: 'idle' }),
+      api?.getRuntime?.() ?? Promise.resolve(null),
     ])
-      .then(([nextInfo, nextStatus]) => {
+      .then(([nextInfo, nextStatus, nextRuntime]) => {
         if (cancelled) return;
         setInfo(nextInfo);
         setUpdateStatusEvent(nextStatus);
+        setRuntime(nextRuntime);
       })
       .catch(() => {
         if (cancelled) return;
@@ -307,7 +340,7 @@ function AppSection(): React.ReactElement {
         setUpdateStatusEvent({ status: 'error', message: 'Could not read update status.' });
       });
 
-    const unsubscribe = api?.onUpdateStatus((nextStatus) => {
+    const unsubscribe = api?.onUpdateStatus?.((nextStatus) => {
       setUpdateStatusEvent(nextStatus);
       if (nextStatus.status !== 'ready') setInstalling(false);
     });
@@ -317,6 +350,19 @@ function AppSection(): React.ReactElement {
       unsubscribe?.();
     };
   }, [api]);
+
+  const saveRuntime = useCallback(async (patch: Partial<RuntimeSettingsState['settings']>) => {
+    if (!api?.setRuntime || savingRuntime) return;
+    setSavingRuntime(true);
+    try {
+      const next = await api.setRuntime(patch);
+      setRuntime(next);
+    } catch {
+      // Keep the current visible value; the next settings open will refresh it.
+    } finally {
+      setSavingRuntime(false);
+    }
+  }, [api, savingRuntime]);
 
   const handleDownloadLatest = useCallback(async () => {
     if (!api || checking || installing || onLatest || updateBusy || updateReady || !canDownloadUpdate) return;
@@ -388,6 +434,67 @@ function AppSection(): React.ReactElement {
           {buttonLabel}
         </button>
       </div>
+      <div className="settings-pane__row">
+        <div>
+          <div className="settings-pane__label">Agent capacity</div>
+          <div className="settings-pane__sublabel">
+            {runtime
+              ? `${runtime.pool.active}/${runtime.settings.maxConcurrentAgents} active agents. Raise this if your machine can handle more parallel browsers.`
+              : 'Loading agent capacity...'}
+          </div>
+        </div>
+        <input
+          className="settings-pane__number"
+          type="number"
+          min={runtime?.bounds.maxConcurrentAgents.min ?? 1}
+          max={runtime?.bounds.maxConcurrentAgents.max ?? 50}
+          value={runtime?.settings.maxConcurrentAgents ?? ''}
+          disabled={!runtime || savingRuntime || runtime.bounds.maxConcurrentAgents.envLocked}
+          aria-label="Maximum concurrent agents"
+          onChange={(e) => {
+            const value = Number(e.target.value);
+            setRuntime((current) => current ? {
+              ...current,
+              settings: { ...current.settings, maxConcurrentAgents: value },
+            } : current);
+          }}
+          onBlur={(e) => {
+            const value = Number(e.target.value);
+            if (Number.isFinite(value)) void saveRuntime({ maxConcurrentAgents: value });
+          }}
+        />
+      </div>
+      <div className="settings-pane__row">
+        <div>
+          <div className="settings-pane__label">Focus browser preview on attach</div>
+          <div className="settings-pane__sublabel">Leave off so app shortcuts keep working when a preview appears.</div>
+        </div>
+        <button
+          className="settings-pane__toggle"
+          role="switch"
+          aria-checked={runtime?.settings.focusBrowserOnAttach === true}
+          data-on={runtime?.settings.focusBrowserOnAttach === true}
+          disabled={!runtime || savingRuntime}
+          onClick={() => {
+            const next = !(runtime?.settings.focusBrowserOnAttach === true);
+            setRuntime((current) => current ? {
+              ...current,
+              settings: { ...current.settings, focusBrowserOnAttach: next },
+            } : current);
+            void saveRuntime({ focusBrowserOnAttach: next });
+          }}
+        >
+          <span className="settings-pane__toggle-thumb" />
+        </button>
+      </div>
+      {runtime?.bounds.maxConcurrentAgents.envLocked && (
+        <div className="settings-pane__row">
+          <div>
+            <div className="settings-pane__label">Capacity override</div>
+            <div className="settings-pane__sublabel">BU_MAX_CONCURRENT_AGENTS or AGB_MAX_CONCURRENT_AGENTS is set, so the UI value is read-only.</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -698,6 +805,39 @@ function KeybindRow({ kb, isOverridden, onUpdate, onReset, platform, formatShort
   );
 }
 
+function ShortcutHealthRow(): React.ReactElement | null {
+  const [status, setStatus] = useState<RuntimeSettingsState['hotkeys'] | null>(null);
+  const api = window.electronAPI?.hotkeys;
+
+  useEffect(() => {
+    let cancelled = false;
+    api?.getStatus?.()
+      .then((next) => { if (!cancelled) setStatus(next); })
+      .catch(() => { if (!cancelled) setStatus(null); });
+    return () => { cancelled = true; };
+  }, [api]);
+
+  if (!status) return null;
+
+  return (
+    <div className={`settings-card settings-card--shortcut-health${status.ok ? '' : ' settings-card--warning'}`}>
+      <div className="settings-pane__row">
+        <div>
+          <div className="settings-pane__label">Global command shortcut</div>
+          <div className="settings-pane__sublabel">
+            {status.ok
+              ? `Registered as ${status.registeredAccelerator ?? status.accelerator}.`
+              : (status.error ?? 'The global command shortcut could not be registered.')}
+          </div>
+        </div>
+        <span className={`settings-pane__status-pill${status.ok ? ' settings-pane__status-pill--ok' : ' settings-pane__status-pill--warn'}`}>
+          {status.ok ? 'Registered' : 'Needs attention'}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsPane({ intent, keybindings, overrides, onUpdateBinding, onResetBinding, onResetAll, formatShortcut }: SettingsPaneProps): React.ReactElement {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>('settings-application');
@@ -800,6 +940,7 @@ export function SettingsPane({ intent, keybindings, overrides, onUpdateBinding, 
                 <button className="settings-pane__reset-all" onClick={onResetAll}>Reset all</button>
               )}
             </div>
+            <ShortcutHealthRow />
             <div className="settings-card settings-card--shortcuts">
               {keybindings.map((kb) => (
                 <KeybindRow

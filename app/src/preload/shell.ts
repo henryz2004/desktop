@@ -9,15 +9,18 @@ import {
 import type { AgentSession, HlEvent, TabInfo, BrowserPoolStats } from '../shared/session-schemas';
 import { createPopupBridge } from './popupBridge';
 
-type SettingsOpenPayload = { focusBrowserCodeProvider?: string };
+type SettingsOpenPayload = { focusBrowserCodeProvider?: string; sectionId?: 'settings-shortcuts' };
 
 function normalizeSettingsOpenPayload(raw: unknown): SettingsOpenPayload | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const rawProvider = (raw as { focusBrowserCodeProvider?: unknown }).focusBrowserCodeProvider;
+  const rawSection = (raw as { sectionId?: unknown }).sectionId;
+  const sectionId = rawSection === 'settings-shortcuts' ? rawSection : undefined;
   const providerId = typeof rawProvider === 'string' ? rawProvider.trim() : '';
-  return providerId.length > 0 && providerId.length <= 80
-    ? { focusBrowserCodeProvider: providerId }
-    : undefined;
+  if (providerId.length > 0 && providerId.length <= 80) {
+    return { focusBrowserCodeProvider: providerId, ...(sectionId ? { sectionId } : {}) };
+  }
+  return sectionId ? { sectionId } : undefined;
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -156,6 +159,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
         canDownloadUpdate: boolean;
         updateFeedUrl: string;
       }> => ipcRenderer.invoke('settings:app:get-info'),
+      getRuntime: (): Promise<{
+        settings: { maxConcurrentAgents: number; focusBrowserOnAttach: boolean };
+        bounds: { maxConcurrentAgents: { min: number; max: number; defaultValue: number; envLocked: boolean } };
+        pool: BrowserPoolStats;
+        hotkeys: { ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string };
+      }> => ipcRenderer.invoke('settings:app:get-runtime'),
+      setRuntime: (patch: { maxConcurrentAgents?: number; focusBrowserOnAttach?: boolean }): Promise<{
+        settings: { maxConcurrentAgents: number; focusBrowserOnAttach: boolean };
+        bounds: { maxConcurrentAgents: { min: number; max: number; defaultValue: number; envLocked: boolean } };
+        pool: BrowserPoolStats;
+        hotkeys: { ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string };
+      }> => ipcRenderer.invoke('settings:app:set-runtime', patch),
       downloadLatest: (): Promise<{
         ok: boolean;
         action: 'started-update-check' | 'unavailable';
@@ -216,7 +231,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     create: (
       promptOrPayload: string | { prompt: string; attachments?: Array<{ name: string; mime: string; bytes: Uint8Array }>; engine?: string },
     ): Promise<string> => ipcRenderer.invoke('sessions:create', promptOrPayload),
-    start: (id: string): Promise<void> => ipcRenderer.invoke('sessions:start', id),
+    start: (id: string): Promise<{ id: string; started: boolean; error?: string }> => ipcRenderer.invoke('sessions:start', id),
     cancel: (id: string): Promise<void> => ipcRenderer.invoke('sessions:cancel', id),
     pause: (id: string): Promise<{ paused?: boolean; error?: string }> => ipcRenderer.invoke('sessions:pause', id),
     halt: (id: string): Promise<void> => ipcRenderer.invoke('sessions:halt', id),
@@ -332,6 +347,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   hotkeys: {
     getGlobalCmdbar: (): Promise<string> => ipcRenderer.invoke('hotkeys:get-global'),
+    getStatus: (): Promise<{ ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string }> =>
+      ipcRenderer.invoke('hotkeys:get-status'),
     setGlobalCmdbar: (accel: string): Promise<{ ok: boolean; accelerator: string }> =>
       ipcRenderer.invoke('hotkeys:set-global', accel),
   },

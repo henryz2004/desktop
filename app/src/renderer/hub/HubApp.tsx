@@ -398,12 +398,17 @@ export function HubApp(): React.ReactElement {
       console.log('[HubApp] session created', { id });
       pendingFocusIdRef.current = id;
       enterChat(id);
-      await api.sessions.start(id);
+      const result = await api.sessions.start(id);
+      if (result?.error) {
+        console.warn('[HubApp] session start failed', { id, error: result.error });
+        updateSession(id, { status: 'stopped', error: result.error });
+        return;
+      }
       console.log('[HubApp] session started', { id });
     } catch (err) {
       console.error('[HubApp] createSession failed', err);
     }
-  }, [isMock, setViewMode, enterChat]);
+  }, [isMock, setViewMode, enterChat, updateSession]);
 
 
   const handleFollowUp = useCallback(async (

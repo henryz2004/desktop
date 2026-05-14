@@ -973,6 +973,7 @@ export function AgentPane({ session, focused, onRerun, onResume, onPause, onFoll
   );
   const isRunningLike = session.status === 'running' || session.status === 'stuck';
   const isPaused = session.status === 'paused';
+  const canRunAgain = Boolean(onRerun && (session.status === 'idle' || session.status === 'stopped'));
   const canResume = Boolean(
     onResume &&
     session.canResume === true &&
@@ -1087,14 +1088,14 @@ export function AgentPane({ session, focused, onRerun, onResume, onPause, onFoll
             <SplitIcon />
             <span>Logs</span>
           </button>
-          {onRerun && (
+          {canRunAgain && (
             <button
-              className="pane__action-btn pane__action-btn--icon"
+              className="pane__action-btn pane__action-btn--primary"
               onClick={(e) => { e.stopPropagation(); onRerun(session.id); }}
-              aria-label="Rerun"
-              data-tip="Rerun"
+              aria-label="Run again"
             >
               <RerunIcon />
+              <span>Run again</span>
             </button>
           )}
           {canResume && (

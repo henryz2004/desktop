@@ -141,6 +141,38 @@ describe('BrowserPool — creation', () => {
     expect(onInterruptShortcut).not.toHaveBeenCalled();
     expect(preventDefault).not.toHaveBeenCalled();
   });
+
+  it('routes app-owned shortcuts from focused browser views', () => {
+    const view = pool.create('s1');
+    const onAppShortcut = vi.fn(() => true);
+    const preventDefault = vi.fn();
+    pool.setOnAppShortcut(onAppShortcut);
+
+    (view!.webContents as unknown as { emit: (event: string, ...args: unknown[]) => boolean }).emit(
+      'before-input-event',
+      { preventDefault },
+      { type: 'keyDown', key: ',', control: false, meta: true, alt: false },
+    );
+
+    expect(onAppShortcut).toHaveBeenCalledWith('s1', 'open-settings');
+    expect(preventDefault).toHaveBeenCalled();
+  });
+
+  it('lets browser-owned shortcuts pass through to the page', () => {
+    const view = pool.create('s1');
+    const onAppShortcut = vi.fn(() => true);
+    const preventDefault = vi.fn();
+    pool.setOnAppShortcut(onAppShortcut);
+
+    (view!.webContents as unknown as { emit: (event: string, ...args: unknown[]) => boolean }).emit(
+      'before-input-event',
+      { preventDefault },
+      { type: 'keyDown', key: 'l', control: false, meta: true, alt: false },
+    );
+
+    expect(onAppShortcut).not.toHaveBeenCalled();
+    expect(preventDefault).not.toHaveBeenCalled();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -167,6 +199,18 @@ describe('BrowserPool — concurrency', () => {
     expect(pool.canCreate()).toBe(true);
     pool.create('s2');
     expect(pool.canCreate()).toBe(false);
+  });
+
+  it('allows the max concurrent limit to be raised at runtime', () => {
+    pool.create('s1');
+    pool.create('s2');
+    expect(pool.canCreate()).toBe(false);
+
+    pool.setMaxConcurrent(3);
+
+    expect(pool.getMaxConcurrent()).toBe(3);
+    expect(pool.canCreate()).toBe(true);
+    expect(pool.create('s3')).not.toBeNull();
   });
 
   it('frees capacity when a session is destroyed', () => {
@@ -273,6 +317,41 @@ describe('BrowserPool — attach/detach', () => {
     expect(view!.getBounds()).toEqual({ x: 1199, y: 899, width: 800, height: 600 });
 
     pool.reattachAll(win);
+    expect(win.contentView.children.filter((child: unknown) => child === view)).toHaveLength(1);
+    expect(view!.getBounds()).toEqual({ x: 100, y: 50, width: 800, height: 600 });
+  });
+
+  it('recovers when attached bookkeeping is stale but the view is no longer parented', () => {
+    const view = pool.create('s1');
+    expect(view).not.toBeNull();
+
+    pool.attachToWindow('s1', win, { x: 100, y: 50, width: 800, height: 600 });
+    expect(pool.isAttached('s1')).toBe(true);
+    win.contentView.removeChildView(view);
+    expect(win.contentView.children).not.toContain(view);
+
+    const ok = pool.attachToWindow('s1', win, { x: 120, y: 70, width: 820, height: 620 });
+
+    expect(ok).toBe(true);
+    expect(pool.isAttached('s1')).toBe(true);
+    expect(win.contentView.children.filter((child: unknown) => child === view)).toHaveLength(1);
+    expect(view!.getBounds()).toEqual({ x: 120, y: 70, width: 820, height: 620 });
+  });
+
+  it('recovers a preview after views are hidden and a stale child is missing without a resize event', () => {
+    const view = pool.create('s1');
+    expect(view).not.toBeNull();
+
+    pool.attachToWindow('s1', win, { x: 100, y: 50, width: 800, height: 600 });
+    pool.temporarilyDetachAll(win);
+    win.contentView.removeChildView(view);
+    expect(pool.isAttached('s1')).toBe(true);
+    expect(win.contentView.children).not.toContain(view);
+
+    const ok = pool.attachToWindow('s1', win, { x: 100, y: 50, width: 800, height: 600 });
+
+    expect(ok).toBe(true);
+    expect(pool.isAttached('s1')).toBe(true);
     expect(win.contentView.children.filter((child: unknown) => child === view)).toHaveLength(1);
     expect(view!.getBounds()).toEqual({ x: 100, y: 50, width: 800, height: 600 });
   });

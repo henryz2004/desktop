@@ -80,7 +80,7 @@ import { createPillWindow, togglePill, showPill, hidePill, sendToPill, setPillHe
 import { createLogsWindow, attachToHub as attachLogsToHub, toggleLogs, hideLogs, getLogsWindow, showLogs, setLogsMode, updateLogsAnchor, focusLogsFollowUp } from './logsPill';
 import * as takeoverOverlay from './takeoverOverlay';
 import { sendSessionNotification } from './notifications';
-import { registerHotkeys, unregisterHotkeys, getGlobalCmdbarAccelerator, setGlobalCmdbarAccelerator } from './hotkeys';
+import { registerHotkeys, unregisterHotkeys, getGlobalCmdbarAccelerator, setGlobalCmdbarAccelerator, getHotkeyRegistrationStatus } from './hotkeys';
 import { makeRequest, PROTOCOL_VERSION } from '../shared/types';
 import type { AgentEvent } from '../shared/types';
 import type { HlEvent } from '../shared/session-schemas';
@@ -117,6 +117,7 @@ import { forwardAgentEvent } from './pill';
 import { SessionManager } from './sessions/SessionManager';
 import { BrowserPool } from './sessions/BrowserPool';
 import { SessionScreencast } from './sessions/SessionScreencast';
+import { readRuntimeAppSettings, runtimeAppSettingsBounds, writeRuntimeAppSettings } from './appSettings';
 import {
   snapshotResourceUsage,
   startResourceMonitor,
@@ -187,9 +188,16 @@ const sessionManager = new SessionManager(path.join(app.getPath('userData'), 'se
 // Bootstrap the editable helpers harness — writes stock helpers.js + TOOLS.json
 // to <userData>/harness/ on first run, preserves user edits on subsequent runs.
 bootstrapHarness();
-const browserPool = new BrowserPool();
+let runtimeSettings = readRuntimeAppSettings();
+const browserPool = new BrowserPool(runtimeSettings.maxConcurrentAgents);
 const sessionScreencast = new SessionScreencast(browserPool);
 let interruptBrowserSessionFromShortcut: ((sessionId: string) => boolean) | null = null;
+type StartSessionResult = { id: string; started: boolean; error?: string };
+
+function capacityErrorMessage(stats: { active: number; maxConcurrent: number }): string {
+  return `At capacity (${stats.active}/${stats.maxConcurrent} agents). Increase the cap in Settings > Application, or wait for a task to finish.`;
+}
+
 const resourceMonitorContext: ResourceMonitorContext = {
   browserSessions: () => browserPool.getStats().sessions,
   sessionInfo: (sessionId) => sessionManager.getResourceInfo(sessionId),
@@ -220,21 +228,32 @@ browserPool.setOnNavigate((sessionId, url) => {
 browserPool.setOnInterruptShortcut((sessionId) => {
   return interruptBrowserSessionFromShortcut?.(sessionId) ?? false;
 });
+browserPool.setOnAppShortcut((sessionId, action) => {
+  if (action === 'open-settings') {
+    mainLogger.info('main.browserShortcut.openSettings', { sessionId });
+    openSettingsInShell();
+    return true;
+  }
+  return false;
+});
 const accountStore = new AccountStore();
 const whatsAppAdapter = new WhatsAppAdapter();
 const channelRouter = new ChannelRouter(sessionManager, whatsAppAdapter);
 
 type SettingsOpenPayload = {
   focusBrowserCodeProvider?: string;
+  sectionId?: 'settings-shortcuts';
 };
 
 function normalizeSettingsOpenPayload(payload: unknown): SettingsOpenPayload | undefined {
   if (!payload || typeof payload !== 'object') return undefined;
   const rawProvider = (payload as { focusBrowserCodeProvider?: unknown }).focusBrowserCodeProvider;
-  if (typeof rawProvider !== 'string') return undefined;
+  const rawSection = (payload as { sectionId?: unknown }).sectionId;
+  const sectionId = rawSection === 'settings-shortcuts' ? rawSection : undefined;
+  if (typeof rawProvider !== 'string') return sectionId ? { sectionId } : undefined;
   const providerId = rawProvider.trim();
-  if (!providerId || providerId.length > 80) return undefined;
-  return { focusBrowserCodeProvider: providerId };
+  if (!providerId || providerId.length > 80) return sectionId ? { sectionId } : undefined;
+  return { focusBrowserCodeProvider: providerId, ...(sectionId ? { sectionId } : {}) };
 }
 
 function openSettingsInShell(payload?: SettingsOpenPayload): void {
@@ -331,6 +350,7 @@ function openShellAndWire(): BrowserWindow {
   captureEvent('app_launched');
 
   ipcMain.handle('hotkeys:get-global', () => getGlobalCmdbarAccelerator());
+  ipcMain.handle('hotkeys:get-status', () => getHotkeyRegistrationStatus());
   ipcMain.handle('hotkeys:set-global', (_e, accel: string) => {
     const result = setGlobalCmdbarAccelerator(accel);
     if (result.ok) {
@@ -1092,10 +1112,10 @@ app.whenReady().then(async () => {
     }
   }
 
-  async function startSessionWithAgent(id: string): Promise<void> {
+  async function startSessionWithAgent(id: string): Promise<StartSessionResult> {
     if (startingSessionIds.has(id)) {
       mainLogger.warn('main.startSessionWithAgent.alreadyStarting', { id });
-      return;
+      return { id, started: true };
     }
     startingSessionIds.add(id);
     const t0 = Date.now();
@@ -1115,9 +1135,11 @@ app.whenReady().then(async () => {
       await browserPool.markSessionActive(id);
       mainLogger.info('main.startSessionWithAgent.timing', { id, step: 'poolCreate', ms: Date.now() - t0 });
       if (!view) {
-        sessionManager.failSession(id, `Browser pool full (max ${browserPool.activeCount}), session queued`);
-        mainLogger.warn('main.startSessionWithAgent.poolFull', { id, stats: browserPool.getStats() });
-        return;
+        const stats = browserPool.getStats();
+        const message = capacityErrorMessage(stats);
+        sessionManager.failSession(id, message);
+        mainLogger.warn('main.startSessionWithAgent.poolFull', { id, stats });
+        return { id, started: false, error: message };
       }
 
       if (shellWindow && !shellWindow.isDestroyed()) {
@@ -1160,6 +1182,7 @@ app.whenReady().then(async () => {
         startingSessionIds.delete(id);
         mainLogger.info('main.startSessionWithAgent.finished', { id, poolStats: browserPool.getStats() });
       });
+      return { id, started: true };
     } catch (err) {
       const message = (err as Error).message ?? 'Session start failed';
       mainLogger.warn('main.startSessionWithAgent.preflightFailed', { id, error: message });
@@ -1196,8 +1219,8 @@ app.whenReady().then(async () => {
       });
 
       try {
-        await startSessionWithAgent(id);
-        return { id, started: true, engine: engineId };
+        const result = await startSessionWithAgent(id);
+        return { id, started: result.started, engine: engineId, ...(result.error ? { error: result.error } : {}) };
       } catch (err) {
         const error = (err as Error).message || 'Session start failed';
         mainLogger.warn('main.localTask.startFailed', { id, error });
@@ -1271,7 +1294,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('sessions:start', async (_event, id: string) => {
     const validatedId = assertString(id, 'id', 100);
-    await startSessionWithAgent(validatedId);
+    return startSessionWithAgent(validatedId);
   });
 
   ipcMain.handle('sessions:resume', async (_event, payload: { id: string; prompt: string; attachments?: unknown }) => {
@@ -1332,8 +1355,10 @@ app.whenReady().then(async () => {
     const view = browserPool.create(validatedId, t0);
     await browserPool.markSessionActive(validatedId);
     if (!view) {
-      sessionManager.failSession(validatedId, 'Browser pool full');
-      return { error: 'Browser pool full' };
+      const stats = browserPool.getStats();
+      const message = capacityErrorMessage(stats);
+      sessionManager.failSession(validatedId, message);
+      return { error: message };
     }
 
     if (shellWindow && !shellWindow.isDestroyed()) {
@@ -1720,8 +1745,10 @@ app.whenReady().then(async () => {
       // click-to-focus on the BrowserView area takes over.
       if (shellWindow.isFocused()) {
         const attachedView = browserPool.getView(validatedId);
-        if (attachedView && !attachedView.webContents.isDestroyed()) {
+        if (runtimeSettings.focusBrowserOnAttach && attachedView && !attachedView.webContents.isDestroyed()) {
           attachedView.webContents.focus();
+        } else if (!runtimeSettings.focusBrowserOnAttach) {
+          mainLogger.debug('main.sessions:view-attach.skipFocus', { id: validatedId, reason: 'setting-disabled' });
         }
       }
       // addChildView raises the browser view above any sibling we already
@@ -1869,6 +1896,35 @@ app.whenReady().then(async () => {
   ipcMain.handle('settings:app:get-info', () => {
     mainLogger.debug('main.settings:app:get-info');
     return getUpdateRuntimeInfo();
+  });
+
+  ipcMain.handle('settings:app:get-runtime', () => {
+    runtimeSettings = readRuntimeAppSettings();
+    browserPool.setMaxConcurrent(runtimeSettings.maxConcurrentAgents);
+    return {
+      settings: runtimeSettings,
+      bounds: runtimeAppSettingsBounds(),
+      pool: browserPool.getStats(),
+      hotkeys: getHotkeyRegistrationStatus(),
+    };
+  });
+
+  ipcMain.handle('settings:app:set-runtime', (_e, rawPatch: unknown) => {
+    const patch = rawPatch && typeof rawPatch === 'object'
+      ? rawPatch as { maxConcurrentAgents?: unknown; focusBrowserOnAttach?: unknown }
+      : {};
+    runtimeSettings = writeRuntimeAppSettings({
+      ...(patch.maxConcurrentAgents == null ? {} : { maxConcurrentAgents: Number(patch.maxConcurrentAgents) }),
+      ...(patch.focusBrowserOnAttach == null ? {} : { focusBrowserOnAttach: patch.focusBrowserOnAttach === true }),
+    });
+    browserPool.setMaxConcurrent(runtimeSettings.maxConcurrentAgents);
+    mainLogger.info('main.settings:app:set-runtime', { runtimeSettings, pool: browserPool.getStats() });
+    return {
+      settings: runtimeSettings,
+      bounds: runtimeAppSettingsBounds(),
+      pool: browserPool.getStats(),
+      hotkeys: getHotkeyRegistrationStatus(),
+    };
   });
 
   ipcMain.handle('settings:app:download-latest', async () => {

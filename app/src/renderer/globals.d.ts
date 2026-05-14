@@ -36,7 +36,7 @@ interface ElectronSessionAPI {
   create: (
     promptOrPayload: string | { prompt: string; attachments?: Array<{ name: string; mime: string; bytes: Uint8Array }>; engine?: string },
   ) => Promise<string>;
-  start: (id: string) => Promise<void>;
+  start: (id: string) => Promise<{ id: string; started: boolean; error?: string }>;
   cancel: (id: string) => Promise<void>;
   pause: (id: string) => Promise<{ paused?: boolean; error?: string }>;
   halt: (id: string) => Promise<void>;
@@ -182,7 +182,7 @@ interface ElectronOnAPI {
   sessionOutput: (cb: (id: string, event: import('./hub/types').HlEvent) => void) => () => void;
   sessionOutputTerm: (cb: (id: string, bytes: string) => void) => () => void;
   sessionPreviewFrame: (cb: (id: string, dataB64: string) => void) => () => void;
-  openSettings?: (cb: (payload?: { focusBrowserCodeProvider?: string }) => void) => () => void;
+  openSettings?: (cb: (payload?: { focusBrowserCodeProvider?: string; sectionId?: 'settings-shortcuts' }) => void) => () => void;
   zoomChanged?: (cb: (factor: number) => void) => () => void;
   whatsappQr?: (cb: (dataUrl: string) => void) => () => void;
   channelStatus?: (cb: (channelId: string, status: string, detail?: string) => void) => () => void;
@@ -193,6 +193,7 @@ interface ElectronOnAPI {
 
 interface ElectronHotkeysAPI {
   getGlobalCmdbar: () => Promise<string>;
+  getStatus: () => Promise<{ ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string }>;
   setGlobalCmdbar: (accel: string) => Promise<{ ok: boolean; accelerator: string }>;
 }
 
@@ -319,6 +320,18 @@ interface ElectronSettingsAppAPI {
     updateSupported: boolean;
     canDownloadUpdate: boolean;
     updateFeedUrl: string;
+  }>;
+  getRuntime: () => Promise<{
+    settings: { maxConcurrentAgents: number; focusBrowserOnAttach: boolean };
+    bounds: { maxConcurrentAgents: { min: number; max: number; defaultValue: number; envLocked: boolean } };
+    pool: BrowserPoolStats;
+    hotkeys: { ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string };
+  }>;
+  setRuntime: (patch: { maxConcurrentAgents?: number; focusBrowserOnAttach?: boolean }) => Promise<{
+    settings: { maxConcurrentAgents: number; focusBrowserOnAttach: boolean };
+    bounds: { maxConcurrentAgents: { min: number; max: number; defaultValue: number; envLocked: boolean } };
+    pool: BrowserPoolStats;
+    hotkeys: { ok: boolean; accelerator: string; registeredAccelerator: string | null; error: string | null; updatedAt: string };
   }>;
   downloadLatest: () => Promise<{
     ok: boolean;
