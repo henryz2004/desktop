@@ -25,21 +25,55 @@ const session = new Session();
 (globalThis as any).detectBrowsers = detectBrowsers;
 (globalThis as any).CDP = Generated;
 
-async function connectToAssignedTarget(): Promise<{ targetId: string; port: number; sessionId: string | null }> {
+function assignedTargetConfig(): { port: number; targetId: string } | null {
   const targetId = process.env.BU_TARGET_ID;
-  if (!targetId) throw new Error('BU_TARGET_ID is required');
-  if (!process.env.BU_CDP_PORT) throw new Error('BU_CDP_PORT is required');
-  const port = Number(process.env.BU_CDP_PORT);
-  if (!Number.isFinite(port)) throw new Error(`invalid BU_CDP_PORT: ${process.env.BU_CDP_PORT}`);
+  const rawPort = process.env.BU_CDP_PORT;
+  if (!targetId || !rawPort) return null;
+  const port = Number(rawPort);
+  if (!Number.isFinite(port)) throw new Error(`invalid BU_CDP_PORT: ${rawPort}`);
+  return { port, targetId };
+}
+
+const rawConnect = session.connect.bind(session);
+session.connect = async (opts = {}) => {
+  const assigned = assignedTargetConfig();
+  const hasExplicitTarget = Boolean(opts.wsUrl || opts.profileDir || opts.port);
+  if (assigned && hasExplicitTarget && process.env.BROWSER_HARNESS_ALLOW_EXTERNAL_BROWSER !== '1') {
+    const explicitPort = opts.port != null
+      ? Number(opts.port)
+      : opts.wsUrl
+        ? Number(new URL(opts.wsUrl).port)
+        : NaN;
+    const pointsAtAssignedPort = Number.isFinite(explicitPort) && explicitPort === assigned.port;
+    if (!pointsAtAssignedPort) {
+      throw new Error(
+        'External browser connections are disabled under the local agent controller. Use connectToAssignedTarget() or session.connect() with no args.',
+      );
+    }
+    await rawConnect({ ...opts, targetId: opts.targetId ?? assigned.targetId });
+    return;
+  }
+  if (!hasExplicitTarget) {
+    if (assigned) {
+      await rawConnect(assigned);
+      return;
+    }
+  }
+  await rawConnect(opts);
+};
+
+async function connectToAssignedTarget(): Promise<{ targetId: string; port: number; sessionId: string | null }> {
+  const assigned = assignedTargetConfig();
+  if (!assigned) throw new Error('BU_TARGET_ID and BU_CDP_PORT are required');
 
   if (!session.isConnected()) {
-    await session.connect({ port, targetId });
+    await rawConnect(assigned);
   } else {
     try {
-      await session.use(targetId);
+      await session.use(assigned.targetId);
     } catch {
       session.close();
-      await session.connect({ port, targetId });
+      await rawConnect(assigned);
     }
   }
 
@@ -50,7 +84,7 @@ async function connectToAssignedTarget(): Promise<{ targetId: string; port: numb
     session.Network.enable().catch(() => {}),
   ]);
 
-  return { targetId, port, sessionId: session.getActiveSession() ?? null };
+  return { ...assigned, sessionId: session.getActiveSession() ?? null };
 }
 
 (globalThis as any).connectToAssignedTarget = connectToAssignedTarget;

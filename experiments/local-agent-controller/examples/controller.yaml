@@ -1,0 +1,20 @@
+agentSets:
+  - name: example-codex
+    replicas: 1
+    goal:
+      text: "Open example.com and report the page title."
+    driver:
+      type: codex
+      model: gpt-5.2
+      cwd: ../../..
+      progressTimeoutSeconds: 600
+      maxCostUsd: 2.50
+    browser:
+      provider: electron
+      basePort: 19442
+      controlBasePort: 20442
+      profileRoot: ~/.browser-use-controller/profiles
+      visible: false
+    restart:
+      maxConsecutiveFailures: 3
+      backoffSeconds: 30

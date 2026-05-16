@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "typeRoots": ["../../app/node_modules/@types"],
+    "baseUrl": ".",
+    "paths": {
+      "electron": ["../../app/node_modules/electron"]
+    },
+    "resolveJsonModule": true
+  },
+  "include": ["src/**/*.ts"]
+}

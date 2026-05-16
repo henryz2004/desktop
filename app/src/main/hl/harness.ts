@@ -20,6 +20,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import { mainLogger } from '../logger';
+import {
+  globRawTreeEntries,
+  materializeRawTree as materializeRawTreeFs,
+  removePathIfExists,
+  writeManagedFile,
+} from './harnessBootstrap';
 
 import STOCK_HELPERS_JS from './stock/helpers.js?raw';
 import STOCK_SKILL_MD from './stock/AGENTS.md?raw';
@@ -64,18 +70,21 @@ export function interactionSkillsDir(): string { return path.join(harnessDir(), 
 export function browserHarnessJsDir(): string { return path.join(harnessDir(), 'browser-harness-js'); }
 export function agentSkillDir(): string { return path.join(harnessDir(), 'agent-skill'); }
 export function userSkillsDir(): string { return path.join(harnessDir(), 'skills'); }
+export function coreSkillPath(rootDir: string = harnessDir()): string { return path.join(rootDir, 'browser-harness-js', 'SKILL.md'); }
 
 /**
- * Skill IDs are `<domain>/<topic>` strings (e.g. `user/fun/page-word-count`,
- * `domain/github/repo`, `interaction/cookies`). The on-disk layout differs per
- * domain - these helpers are the single source of truth for the conversion so
- * the engine post-processor and any IPC handler stay aligned.
+ * Skill IDs are `<domain>/<topic>` strings (e.g. `core/cdp`,
+ * `user/fun/page-word-count`, `domain/github/repo`, `interaction/cookies`).
+ * The on-disk layout differs per domain - these helpers are the single source
+ * of truth for the conversion so the engine post-processor and any IPC handler
+ * stay aligned.
  */
 export interface SkillId { domain: string; topic: string }
 
 export function skillPathFromMeta(meta: SkillId, rootDir: string = harnessDir()): string | null {
   const topic = meta.topic.replace(/\.md$/i, '');
   if (!topic) return null;
+  if (meta.domain === 'core' && topic === 'cdp') return coreSkillPath(rootDir);
   if (meta.domain === 'user') return path.join(rootDir, 'skills', topic, 'SKILL.md');
   if (meta.domain === 'domain') return path.join(rootDir, 'domain-skills', topic + '.md');
   if (meta.domain === 'interaction') return path.join(rootDir, 'interaction-skills', topic + '.md');
@@ -84,6 +93,9 @@ export function skillPathFromMeta(meta: SkillId, rootDir: string = harnessDir())
 
 export function skillMetaFromPath(resolved: string, rootDir: string = harnessDir()): SkillId | null {
   const rel = path.relative(rootDir, resolved).split(path.sep).join('/');
+  if (rel === 'browser-harness-js/SKILL.md') {
+    return { domain: 'core', topic: 'cdp' };
+  }
   if (rel.startsWith('domain-skills/') && rel.endsWith('.md')) {
     return { domain: 'domain', topic: rel.slice('domain-skills/'.length, -'.md'.length) };
   }
@@ -126,12 +138,12 @@ export function bootstrapHarness(): void {
   }
 
   const hp = helpersPath();
-  const needsHelpers = !fs.existsSync(hp) || (() => {
-    try { return !fs.readFileSync(hp, 'utf-8').includes('browser-harness-js bridge'); }
-    catch { return true; }
-  })();
-  if (needsHelpers) {
-    fs.writeFileSync(hp, STOCK_HELPERS_JS as string, 'utf-8');
+  if (writeManagedFile({
+    filePath: hp,
+    content: STOCK_HELPERS_JS as string,
+    mode: 'sentinel',
+    sentinel: 'browser-harness-js bridge',
+  })) {
     mainLogger.info('harness.bootstrap.wroteHelpers', { path: hp, bytes: (STOCK_HELPERS_JS as string).length });
   }
 
@@ -141,12 +153,12 @@ export function bootstrapHarness(): void {
   // state — safe to overwrite so new sections (domain-skills, etc.) land
   // without the user deleting their userData.
   const sentinel = 'agent-skill search';
-  const needsSkill = !fs.existsSync(sp) || (() => {
-    try { return !fs.readFileSync(sp, 'utf-8').includes(sentinel); }
-    catch { return true; }
-  })();
-  if (needsSkill) {
-    fs.writeFileSync(sp, STOCK_SKILL_MD as string, 'utf-8');
+  if (writeManagedFile({
+    filePath: sp,
+    content: STOCK_SKILL_MD as string,
+    mode: 'sentinel',
+    sentinel,
+  })) {
     mainLogger.info('harness.bootstrap.wroteSkill', { path: sp, bytes: (STOCK_SKILL_MD as string).length });
   }
 
@@ -168,18 +180,15 @@ export function bootstrapHarness(): void {
 function materializeDomainSkills(): void {
   materializeRawTree({
     target: domainSkillsDir(),
-    prefix: DOMAIN_SKILLS_PREFIX,
-    entries: Object.entries(STOCK_DOMAIN_SKILLS),
+    entries: globRawTreeEntries(DOMAIN_SKILLS_PREFIX, STOCK_DOMAIN_SKILLS),
     logName: 'domainSkills',
-    emptyHint: 'run `yarn sync-domain-skills` to populate stock/',
   });
 }
 
 function materializeInteractionSkills(): void {
   materializeRawTree({
     target: interactionSkillsDir(),
-    prefix: INTERACTION_SKILLS_PREFIX,
-    entries: Object.entries(STOCK_INTERACTION_SKILLS),
+    entries: globRawTreeEntries(INTERACTION_SKILLS_PREFIX, STOCK_INTERACTION_SKILLS),
     logName: 'interactionSkills',
   });
 }
@@ -187,8 +196,7 @@ function materializeInteractionSkills(): void {
 function materializeBrowserHarnessJs(): void {
   materializeRawTree({
     target: browserHarnessJsDir(),
-    prefix: BROWSER_HARNESS_JS_PREFIX,
-    entries: Object.entries(STOCK_BROWSER_HARNESS_JS),
+    entries: globRawTreeEntries(BROWSER_HARNESS_JS_PREFIX, STOCK_BROWSER_HARNESS_JS),
     logName: 'browserHarnessJs',
     executableBasenames: new Set(['browser-harness-js']),
   });
@@ -197,8 +205,7 @@ function materializeBrowserHarnessJs(): void {
 function materializeAgentSkill(): void {
   materializeRawTree({
     target: agentSkillDir(),
-    prefix: AGENT_SKILL_PREFIX,
-    entries: Object.entries(STOCK_AGENT_SKILL),
+    entries: globRawTreeEntries(AGENT_SKILL_PREFIX, STOCK_AGENT_SKILL),
     logName: 'agentSkill',
     executableBasenames: new Set(['agent-skill']),
   });
@@ -216,10 +223,8 @@ function ensureUserSkillsDir(): void {
 
 function removeLegacyToolsJson(): void {
   const tp = toolsPath();
-  if (!fs.existsSync(tp)) return;
   try {
-    fs.rmSync(tp, { force: true });
-    mainLogger.info('harness.bootstrap.removedLegacyTools', { path: tp });
+    if (removePathIfExists(tp)) mainLogger.info('harness.bootstrap.removedLegacyTools', { path: tp });
   } catch (err) {
     mainLogger.warn('harness.bootstrap.removeLegacyTools.failed', { path: tp, error: (err as Error).message });
   }
@@ -227,33 +232,26 @@ function removeLegacyToolsJson(): void {
 
 function materializeRawTree(opts: {
   target: string;
-  prefix: string;
-  entries: Array<[string, string]>;
+  entries: Array<{ relPath: string; content: string }>;
   logName: string;
-  emptyHint?: string;
   executableBasenames?: Set<string>;
 }): void {
-  const { target, prefix, entries, logName, emptyHint, executableBasenames } = opts;
+  const { target, entries, logName, executableBasenames } = opts;
   if (entries.length === 0) {
-    mainLogger.warn(`harness.bootstrap.${logName}.empty`, emptyHint ? { hint: emptyHint } : {});
+    mainLogger.warn(`harness.bootstrap.${logName}.empty`, {});
     return;
   }
 
   try {
-    fs.rmSync(target, { recursive: true, force: true });
+    materializeRawTreeFs({ target, entries, executableBasenames });
   } catch (err) {
     mainLogger.error(`harness.bootstrap.${logName}.clear.failed`, { target, error: (err as Error).message });
     throw err;
   }
 
   let bytes = 0;
-  for (const [modulePath, content] of entries) {
-    const rel = modulePath.slice(prefix.length);
-    const outPath = path.join(target, rel);
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, content, 'utf-8');
-    if (executableBasenames?.has(path.basename(outPath))) fs.chmodSync(outPath, 0o755);
-    bytes += content.length;
+  for (const entry of entries) {
+    bytes += entry.content.length;
   }
 
   mainLogger.info(`harness.bootstrap.${logName}.wrote`, { target, files: entries.length, bytes });

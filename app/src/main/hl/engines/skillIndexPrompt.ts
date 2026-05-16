@@ -6,7 +6,7 @@ const DEFAULT_MAX_CHARS = 14_000;
 
 interface SkillIndexEntry {
   id: string;
-  source: 'user' | 'interaction' | 'domain';
+  source: 'core' | 'user' | 'interaction' | 'domain';
   title: string;
   description: string;
 }
@@ -85,6 +85,11 @@ function readEntry(file: string, source: SkillIndexEntry['source'], id: string):
 export function scanSkillIndex(harnessDir: string): SkillIndexEntry[] {
   const entries: SkillIndexEntry[] = [];
 
+  const coreSkill = path.join(harnessDir, 'browser-harness-js', 'SKILL.md');
+  if (fs.existsSync(coreSkill)) {
+    entries.push(readEntry(coreSkill, 'core', 'core/cdp'));
+  }
+
   const userRoot = path.join(harnessDir, 'skills');
   for (const file of scanFiles(userRoot, (abs) => path.basename(abs) === 'SKILL.md')) {
     const relDir = normalizeSlash(path.relative(userRoot, path.dirname(file)));
@@ -103,11 +108,12 @@ export function scanSkillIndex(harnessDir: string): SkillIndexEntry[] {
     entries.push(readEntry(file, 'domain', `domain/${rel}`));
   }
 
-  const order = { user: 0, interaction: 1, domain: 2 };
+  const order = { core: 0, user: 1, interaction: 2, domain: 3 };
   return entries.sort((a, b) => order[a.source] - order[b.source] || a.id.localeCompare(b.id));
 }
 
 function sectionTitle(source: SkillIndexEntry['source']): string {
+  if (source === 'core') return 'Core skills';
   if (source === 'user') return 'User skills';
   if (source === 'interaction') return 'Interaction skills';
   return 'Domain skills';

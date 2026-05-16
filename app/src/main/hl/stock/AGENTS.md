@@ -88,7 +88,8 @@ The `browser-harness-js` REPL preloads:
   and `BU_CDP_PORT`.
 - `listPageTargets()` - lists real page targets when connected to a browser
   endpoint.
-- `detectBrowsers()` and `resolveWsUrl(opts)` - upstream browser discovery.
+- `detectBrowsers()` and `resolveWsUrl(opts)` - diagnostic-only upstream browser
+  discovery. Do not use them during normal controller/browser-view tasks.
 - `CDP` - generated namespace/type reference.
 
 Persist ad-hoc data across calls on `globalThis`:
@@ -97,6 +98,17 @@ Persist ad-hoc data across calls on `globalThis`:
 browser-harness-js 'globalThis.lastTitle = (await session.Runtime.evaluate({expression:"document.title",returnByValue:true})).result.value'
 browser-harness-js 'globalThis.lastTitle'
 ```
+
+## Load The Core Skill
+
+Before non-trivial browser work, load the full CDP manual:
+
+```bash
+agent-skill view core/cdp
+```
+
+That skill is the canonical browser-harness reference in this workspace. Read
+it before inventing browser APIs, helper names, or navigation patterns.
 
 ## Interaction Skills
 
@@ -162,6 +174,14 @@ agent-skill validate <id> --json
 
 Keep skills small. Put bulky examples, scripts, templates, or assets in support
 files only when the skill needs them.
+
+## Agent Workspace
+
+`./agent-workspace/` is a writable shared area for this harness or agent set.
+
+- Put reusable JavaScript helper modules in `./agent-workspace/helpers/`.
+- Keep helper code general enough to pay off across repeated runs.
+- Do not store secrets, tokens, or private account data there.
 
 ## Harness Files
 

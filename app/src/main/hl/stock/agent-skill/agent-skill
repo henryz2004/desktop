@@ -122,6 +122,11 @@ function scanFiles(dir, predicate, out = []) {
 function loadIndex(root) {
   const entries = [];
 
+  const coreSkill = path.join(root, 'browser-harness-js', 'SKILL.md');
+  if (fs.existsSync(coreSkill)) {
+    entries.push(skillSummary(coreSkill, root, 'core', 'core/cdp'));
+  }
+
   const domainRoot = path.join(root, 'domain-skills');
   for (const file of scanFiles(domainRoot, (abs) => abs.endsWith('.md'))) {
     const rel = normalizeSlash(path.relative(domainRoot, file)).replace(/\.md$/i, '');

@@ -25,6 +25,12 @@ function json(args: string[], input?: string) {
 describe('agent-skill CLI', () => {
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-skill-cli-'));
+    fs.mkdirSync(path.join(root, 'browser-harness-js'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'browser-harness-js', 'SKILL.md'),
+      '# CDP\n\nUse Browser Harness JS through the shell for CDP work.\n',
+      'utf-8',
+    );
     fs.mkdirSync(path.join(root, 'domain-skills', 'linkedin'), { recursive: true });
     fs.writeFileSync(
       path.join(root, 'domain-skills', 'linkedin', 'invitation-manager.md'),
@@ -50,6 +56,15 @@ describe('agent-skill CLI', () => {
     expect(entries[0].id).toBe('domain/linkedin/invitation-manager');
     expect(entries[0].content).toBeUndefined();
     expect(typeof parsed.elapsed_ms).toBe('number');
+  });
+
+  it('lists and views the core cdp skill', () => {
+    const listed = json(['list']);
+    const entries = listed.parsed.entries as Array<Record<string, unknown>>;
+    expect(entries.some((entry) => entry.id === 'core/cdp')).toBe(true);
+
+    const viewed = json(['view', 'core/cdp']);
+    expect(viewed.parsed.content).toContain('Browser Harness JS');
   });
 
   it('creates, views, validates, patches, and deletes user skills', () => {

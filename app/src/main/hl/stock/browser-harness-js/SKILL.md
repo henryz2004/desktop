@@ -77,8 +77,8 @@ These globals are pre-loaded — no imports needed:
 
 - `session` — the persistent `Session`. Has every CDP domain mounted: `session.Page`, `session.DOM`, `session.Runtime`, `session.Network`, … 56 domains, 652 methods total.
 - `listPageTargets()` — list real page targets via CDP's `Target.getTargets` (works on Chrome 144+ too), with `chrome://` and `devtools://` URLs filtered out. No args — uses the connected session.
-- `detectBrowsers()` — scan OS-specific profile dirs for running Chromium-based browsers with remote debugging on. Returns `[{name, profileDir, port, wsPath, wsUrl, mtimeMs}]`, sorted by most recently launched.
-- `resolveWsUrl(opts)` — resolve a WS URL from `{wsUrl}` | `{port, host?}` | `{profileDir}`. For the no-args auto-detect flow, call `session.connect()` directly instead.
+- `detectBrowsers()` — diagnostic-only browser discovery. Do not use it during controller tasks.
+- `resolveWsUrl(opts)` — diagnostic-only endpoint resolver. Do not use it during controller tasks.
 - `CDP` — the generated namespaces (`CDP.Page`, `CDP.Runtime`, …) for type-name reference.
 
 ### Calling a CDP method
@@ -103,43 +103,26 @@ const { nodeId } = await session.DOM.querySelector({ nodeId: root.nodeId, select
 
 ### Connecting
 
-**Default: just call `session.connect()` with no args.** It auto-detects running Chromium-based browsers (Chrome, Chromium, Edge, Brave, Arc, Vivaldi, Opera, Comet, Canary) by scanning OS-specific profile dirs for a `DevToolsActivePort` file, ordered by most-recently-launched, and picks the first one whose WebSocket accepts. OS-agnostic — works on macOS, Linux, Windows.
+Controller tasks have exactly one assigned browser target. Connect to that
+target and nothing else:
 
 ```js
-await session.connect()   // auto-detect
+await connectToAssignedTarget()
 ```
 
-Use `detectBrowsers()` first if you want to see what's available (or let the user pick) before connecting:
+`session.connect()` with no args is also patched by Browser Use Desktop and the
+local agent controller to use the assigned target when `BU_TARGET_ID` and
+`BU_CDP_PORT` are set:
 
 ```js
-const found = await detectBrowsers()
-// [{ name: 'Google Chrome', profileDir, port, wsPath, wsUrl, mtimeMs }, ...]
+await session.connect()
 ```
 
-**Explicit forms** — use these only when auto-detect picks the wrong browser, or when you already know where to connect:
-
-| Form | When to use |
-|---|---|
-| `{ profileDir }` | Target a specific browser when several are running. Reads `<profileDir>/DevToolsActivePort` directly. |
-| `{ wsUrl }` | You already have `ws://…/devtools/browser/<uuid>` (e.g. piped from elsewhere). |
-
-```js
-await session.connect({ profileDir: '/Users/<you>/Library/Application Support/Google/Chrome' })
-await session.connect({ wsUrl: 'ws://127.0.0.1:9222/devtools/browser/<uuid>' })
-```
-
-Profile paths by OS — use these with `{ profileDir }`:
-- macOS: `~/Library/Application Support/<Browser>` (e.g. `Google/Chrome`, `Comet`, `BraveSoftware/Brave-Browser`, `Arc/User Data`)
-- Linux: `~/.config/<browser>` (e.g. `google-chrome`, `chromium`, `BraveSoftware/Brave-Browser`)
-- Windows: `%LOCALAPPDATA%\<Browser>\User Data` (e.g. `Google\Chrome`, `Microsoft\Edge`, `BraveSoftware\Brave-Browser`)
-
-Per-candidate WS-open timeout defaults to **5s** — live browsers answer with open/close within ~100ms, so 5s is already generous. The only case where 5s is too short is when Chrome is showing the **Allow** popup and waiting on the user to click. If you expect that, pass `timeoutMs: 30000`:
-
-```js
-await session.connect({ profileDir: '/Users/<you>/Library/Application Support/Google/Chrome', timeoutMs: 30_000 })
-```
-
-**If you see `No detected browser accepted a connection`** — the browsers have `DevToolsActivePort` files but none are currently serving WS. Most common cause: remote-debugging is enabled but the user hasn't clicked **Allow** on the prompt yet. Tell them to click Allow, then retry (or bump `timeoutMs`).
+Do not pass explicit browser-discovery options during controller tasks. Do not
+scan local browser profiles, do not connect to an arbitrary WebSocket URL, and
+do not attach to the user's normal Chrome. External browser discovery is a
+diagnostic escape hatch only, and is blocked unless
+`BROWSER_HARNESS_ALLOW_EXTERNAL_BROWSER=1` is set by the operator.
 
 ### Picking a target (tab)
 
@@ -187,27 +170,6 @@ browser-harness-js 'await session.Page.navigate({url:"https://example.com"})'
 ```
 
 `session` itself, the active sessionId, and event subscribers are already preserved by the server — globals are only needed for ad-hoc data.
-
-## Connecting to a running Chrome (chrome://inspect flow)
-
-When attaching to the user's already-running browser:
-
-1. **Try `await session.connect()` first** (no args) — auto-detect handles every Chromium-based browser via `DevToolsActivePort`. If it returns, you're done.
-2. **If auto-detect fails** with `No running browser with remote debugging detected`, the user needs to turn it on. Open the inspect page:
-   ```bash
-   # macOS — prefer AppleScript over `open -a` (reuses current profile, avoids the profile picker)
-   osascript -e 'open location "chrome://inspect/#remote-debugging"'
-
-   # Linux
-   google-chrome 'chrome://inspect/#remote-debugging'     # or: chromium, google-chrome-stable
-
-   # Windows (PowerShell)
-   Start-Process chrome 'chrome://inspect/#remote-debugging'
-   ```
-   Only macOS's AppleScript path avoids the profile picker; Linux/Windows may prompt the user to pick a profile first.
-3. **Tick "Discover network targets"** in chrome://inspect, then click **Allow** when Chrome prompts.
-4. **If auto-detect picks the wrong browser** (multiple running, you want a specific one): list them with `await detectBrowsers()`, then `await session.connect({ profileDir: <the one you want> })`.
-5. **If `session.connect()` returns `No detected browser accepted a connection`**, the user has remote-debugging on but hasn't clicked **Allow** yet. Tell them to click it and retry, or pass `timeoutMs: 30000` to wait for the click.
 
 ## Working with targets (tabs)
 

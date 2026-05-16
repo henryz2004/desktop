@@ -9,6 +9,21 @@ let harnessDir: string;
 describe('skill index prompt', () => {
   beforeEach(() => {
     harnessDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-index-prompt-'));
+    fs.mkdirSync(path.join(harnessDir, 'browser-harness-js'), { recursive: true });
+    fs.writeFileSync(
+      path.join(harnessDir, 'browser-harness-js', 'SKILL.md'),
+      [
+        '---',
+        'name: CDP',
+        'description: Canonical Browser Harness JS CDP manual',
+        '---',
+        '',
+        '# CDP',
+        '',
+        'Use this before inventing browser APIs.',
+      ].join('\n'),
+      'utf-8',
+    );
     fs.mkdirSync(path.join(harnessDir, 'domain-skills', 'linkedin'), { recursive: true });
     fs.writeFileSync(
       path.join(harnessDir, 'domain-skills', 'linkedin', 'invitation-manager.md'),
@@ -47,11 +62,13 @@ describe('skill index prompt', () => {
     const prompt = buildSkillIndexPrompt(harnessDir);
 
     expect(entries.map((entry) => entry.id)).toEqual([
+      'core/cdp',
       'user/workflow/crm-triage',
       'interaction/screenshots',
       'domain/linkedin/invitation-manager',
     ]);
     expect(prompt).toContain('## Available Skills');
+    expect(prompt).toContain('core/cdp: CDP - Canonical Browser Harness JS CDP manual');
     expect(prompt).toContain('user/workflow/crm-triage: CRM Triage - Reusable CRM queue triage workflow');
     expect(prompt).toContain('interaction/screenshots: Screenshots - Use Page.captureScreenshot for visual verification.');
     expect(prompt).toContain('domain/linkedin/invitation-manager: LinkedIn Invitation Manager');
